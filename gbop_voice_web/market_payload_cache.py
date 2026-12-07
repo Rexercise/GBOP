@@ -1,11 +1,12 @@
 """Bounded market-only cache, revalidated by the database on every read.
 
-Only unchanged payload bytes stay local. Every call still reads the current
+Only losslessly compressed payload bytes stay local. Every call still reads the current
 row's fingerprint and metadata, including feed capture/receipt timestamps.
 No TTL, cached negative results, journal data, or inferred freshness.
 """
 from collections import OrderedDict
 import threading
+import zlib
 
 MAX_ENTRIES = 512
 MAX_BYTES = 32 * 1024 * 1024
@@ -15,14 +16,20 @@ _lock = threading.RLock()
 
 
 def _remember(key, fingerprint, payload):
+    raw = payload.encode('utf-8')
+    _retain(key, (fingerprint, zlib.compress(raw), len(raw)))
+
+
+def _retain(key, entry):
+    # Budget decoded bytes, as before: compression must not expand retention.
     global _bytes
-    size = len(payload.encode('utf-8'))
+    size = entry[2]
     with _lock:
         old = _cache.pop(key, None)
         if old:
             _bytes -= old[2]
         if size <= MAX_BYTES:
-            _cache[key] = (fingerprint, payload, size)
+            _cache[key] = entry
             _bytes += size
         while len(_cache) > MAX_ENTRIES or _bytes > MAX_BYTES:
             _, removed = _cache.popitem(last=False)
@@ -58,8 +65,10 @@ def _read(conn, namespace, table, identity):
         # replaced or evicted the shared cache while the database was reading.
         if cached is None or cached[0] != current_fingerprint:
             raise RuntimeError('Market payload validation did not match the read.')
-        payload = cached[1]
-    _remember(key, current_fingerprint, payload)
+        payload = zlib.decompress(cached[1]).decode('utf-8')
+        _retain(key, cached)
+    else:
+        _remember(key, current_fingerprint, payload)
     result['payload'] = payload
     return result
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import sqlite3
 import unittest
+import zlib
 from unittest.mock import patch
 
 from gbop_voice_web import market_data as market, market_payload_cache as cache
@@ -135,3 +136,67 @@ class MarketPayloadCacheTests(unittest.TestCase):
         with patch.object(self.adapter, 'execute', side_effect=RuntimeError('database unavailable')):
             with self.assertRaisesRegex(RuntimeError, 'database unavailable'):
                 self.adapter.market_history_row(self.identity)
+
+    def test_compressed_storage_preserves_exact_unicode_payload_and_budget(self):
+        payload = '  [{"notes":"Δ café 🐢", "close":1.2300e2}]\n' * 200
+        self.insert(payload)
+        for _ in range(3):
+            self.assertEqual(self.adapter.market_history_row(self.identity)['payload'], payload)
+        entry = cache._cache[(self.namespace, 'gbop_market_history', *self.identity)]
+        self.assertIsInstance(entry[1], bytes)
+        self.assertEqual(zlib.decompress(entry[1]).decode('utf-8'), payload)
+        self.assertEqual(entry[2], len(payload.encode('utf-8')))
+        self.assertLess(len(entry[1]), entry[2] // 4)
+
+    def test_compression_does_not_expand_decoded_retention_limit(self):
+        with cache._lock:
+            cache._cache.clear()
+            cache._bytes = 0
+        with patch.object(cache, 'MAX_BYTES', 250), patch.object(cache, 'MAX_ENTRIES', 10):
+            for i in range(4):
+                cache._remember((self.namespace, i), str(i), 'x' * 100)
+            self.assertEqual(list(cache._cache), [(self.namespace, 2), (self.namespace, 3)])
+            self.assertEqual(cache._bytes, 200)
+
+    def test_concurrent_correction_keeps_query_snapshot_then_reads_new_payload(self):
+        old, new = '[{"time":1,"close":100}]', '[{"time":1,"close":101}]'
+        self.insert(old)
+        self.adapter.market_history_row(self.identity)
+        original = self.adapter.execute
+        def execute(sql, params=()):
+            cursor = original(sql, params)
+            # Freeze this query's row before another reader observes a correction.
+            row = cursor.fetchone()
+            self.conn.execute('UPDATE gbop_market_history SET payload=?', (new,))
+            cache._remember((self.namespace, 'gbop_market_history', *self.identity),
+                            hashlib.md5(new.encode()).hexdigest(), new)
+            class Snapshot:
+                def fetchone(self):
+                    return row
+            return Snapshot()
+        with patch.object(self.adapter, 'execute', side_effect=execute):
+            self.assertEqual(self.adapter.market_history_row(self.identity)['payload'], old)
+        self.assertEqual(self.adapter.market_history_row(self.identity)['payload'], new)
+
+    def test_all_nine_feeds_advance_and_keep_history_on_cached_reads(self):
+        self.payload['instruments'] = [dict(asset=asset, symbol=asset+'m', bid=101,
+            ask=102, tick_time=self.now, bars=fixture.MarketTests.bars(self))
+            for asset in sorted(market.ASSETS)]
+        market.ingest(self.cached_db, self.payload, self.now)
+        for asset in sorted(market.ASSETS):
+            first = market.read_feed(self.cached_db, asset, self.now)
+            self.assertEqual(market.read_feed(self.cached_db, asset, self.now), first)
+            self.assertTrue(first['is_live'])
+        self.payload['captured_at'] += 30
+        for item in self.payload['instruments']:
+            item.update(tick_time=self.now+30, bid=103, ask=104)
+            item['bars'][-1]['close'] += .25
+        market.ingest(self.cached_db, self.payload, self.now+30)
+        for asset in sorted(market.ASSETS):
+            updated = market.read_feed(self.cached_db, asset, self.now+30)
+            self.assertEqual(updated['bid'], 103)
+            self.assertEqual(updated['capture_age_seconds'], 0)
+            self.assertEqual(updated['tick_age_seconds'], 0)
+            self.assertTrue(updated['is_live'])
+            self.assertEqual(updated['bars'], next(i['bars'] for i in self.payload['instruments'] if i['asset']==asset))
+        self.assertEqual(self.conn.execute('SELECT COUNT(DISTINCT asset) FROM gbop_market_history').fetchone()[0], 9)
