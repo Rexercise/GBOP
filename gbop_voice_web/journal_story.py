@@ -144,6 +144,46 @@ def _new_trade_request(text, *, answering=False):
     return False
 
 
+def _new_draft_request(text):
+    """Recognize a current request for a separate narrative, not a new trade.
+
+    Check the member's words (typed text wins over model-provided narration),
+    allowing ordinary modifiers and synonyms instead of adjacent magic words.
+    A reference, quotation, refusal or conditional is not a creation request.
+    Trade identity and finalization still have their own independent guards.
+    """
+    value = str(text or '').replace('’', "'").replace('-', ' ')
+    value = re.sub(r'"[^"\n]*"|“[^”\n]*”|(?<!\w)\'[^\'\n]*\'(?!\w)', ' ', value)
+    if re.search(r"\b(?:actually\s*[, ]+no|never mind|nevermind|cancel that|don't do that|do not do that)\b", value, re.I):
+        return False
+    target = r'(?:journal(?:\s+entry)?|draft|story|entry|note)'
+    # 'Another unfinished one' is meaningful only with a journal referent.
+    if re.search(r'\b(?:journal|draft|story)\b', value, re.I):
+        target = r'(?:' + target + r'|one)'
+    separate = r'\b(?:brand\s+new|new|fresh|separate|different|another)\s+(?:[\w]+\s+){0,4}?' + target + r'\b'
+    polite = r'(?:(?:please|okay|ok|yes|yeah|sure)[,\s]+)*'
+    action = r'(?:start|begin|open|create|make|write|keep|put|journal|log|record|capture)\b'
+    request = (polite + r'(?:(?:(?:can|could|would|will)\s+(?:you|we)\s+(?:please\s+)?|'
+               r"(?:let's|lets|let us)\s+|go ahead and\s+)?" + action +
+               r"|I\s+(?:want|need|would like|'d like)\b|I'd\s+like\b)")
+    for clause in re.split(r'[.;!?\n]', value):
+        clause = clause.strip()
+        if not re.match(request, clause, re.I):
+            continue
+        for match in re.finditer(separate, clause, re.I):
+            prefix, suffix = clause[:match.start()], clause[match.end():]
+            if re.search(r"\b(?:not|no|never|don't|dont|without|if|unless|when)\b", prefix, re.I):
+                continue
+            if re.search(r'\b(?:explain|explaining|discuss|discussing|about|how|example|correct|correction|edit|update|changes)\b', prefix, re.I):
+                continue
+            if re.match(r'\s+(?:if|unless|when)\b', suffix, re.I):
+                continue
+            if re.match(r'\s+(?:template|example|format|wording)\b', suffix, re.I):
+                continue
+            return True
+    return False
+
+
 def _finalize_request(text):
     if text is None:
         return False  # Audio finalization must quote the member's explicit request.
@@ -703,7 +743,7 @@ def stage_story(db,guild,user,args):
             draft['revision']+=1
             changes={k:{'before':before.get(k),'after':values.get(k)} for k in set(before)|set(values) if before.get(k)!=values.get(k)}
             if any(change['before'] is not None for change in changes.values()):draft['corrections'].append({'recorded_at':journal_drafts.stamp(),'fields':changes})
-        if args.get('new_draft') is True and not first_draft and intent_source is not None and not draft.get('example_only') and not (_new_trade_request(intent_source) or re.search(r'\bnew (?:journal|draft|story)\b',intent_source,re.I)):
+        if args.get('new_draft') is True and not first_draft and intent_source is not None and not draft.get('example_only') and not (_new_trade_request(intent_source) or _new_draft_request(intent_source)):
             # Keep the existing records untouched, but make a dropped spoken
             # identity request recoverable by the model without a generic loop.
             return {'ok':False, 'status':'new_draft_intent_required', 'persisted':False,
