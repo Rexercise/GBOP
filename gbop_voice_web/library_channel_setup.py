@@ -41,10 +41,12 @@ async def prepare(api, db, guild_id, member_role_id, bot_id):
         raise ValueError('Duplicate gtop-library channels; no change made')
 
     ledger = Receipts(db, guild, 'setup')
-    with ledger.connection() as conn:
-        row = conn.execute('SELECT state FROM gbop_watch_runtime WHERE id=? AND owner=?',
-                           (ledger.key('setup', 'v1'), ledger.owner)).fetchone()
-        previous = json.loads(row['state']) if row else None
+    def read_previous():
+        with ledger.connection() as conn:
+            row = conn.execute('SELECT state FROM gbop_watch_runtime WHERE id=? AND owner=?',
+                               (ledger.key('setup', 'v1'), ledger.owner)).fetchone()
+            return json.loads(row['state']) if row else None
+    previous = await asyncio.to_thread(read_previous)
     if previous and previous.get('state') == 'ready':
         config = previous['config']
         if config['member_role_id'] != role or config['bot_id'] != bot or not await destination_allowed(api, config):
@@ -62,9 +64,11 @@ async def prepare(api, db, guild_id, member_role_id, bot_id):
             raise ValueError('Exact Education category not uniquely resolved')
         intent = {'state': 'creating', 'guild_id': guild, 'member_role_id': role, 'bot_id': bot,
                   'parent_id': str(categories[0]['id'])}
-        with ledger.connection() as conn:
-            if not ledger.insert(conn, 'setup', 'v1', intent):
-                raise ValueError('Another setup owns the creation claim')
+        def claim_creation():
+            with ledger.connection() as conn:
+                if not ledger.insert(conn, 'setup', 'v1', intent):
+                    raise ValueError('Another setup owns the creation claim')
+        await asyncio.to_thread(claim_creation)
         payload = {'name': CHANNEL_NAME, 'type': 0, 'parent_id': categories[0]['id'],
             'topic': 'GTOP education, bookshelf and approved video-library releases.',
             'permission_overwrites': [
@@ -99,28 +103,30 @@ async def prepare(api, db, guild_id, member_role_id, bot_id):
     if not await destination_allowed(api, config):
         raise ValueError('Member or bot effective access unverified; delivery stays disabled')
 
-    receipts = Receipts(db, guild, channel['id'])
-    receipts.bootstrap()
-    states = []
-    with receipts.connection() as conn:
-        for lesson in seed()['lessons']:
-            for kind, identity in (('lesson', lesson['lesson_id']), ('url', lesson['url'])):
-                row = conn.execute('SELECT state FROM gbop_watch_runtime WHERE id=? AND owner=?',
-                                   (receipts.key(kind, identity), receipts.owner)).fetchone()
-                state = json.loads(row['state']) if row else {}
-                if (state.get('state') != 'seeded' or state.get('lesson_id') != lesson['lesson_id']
-                        or state.get('channel_id') != str(channel['id'])):
-                    raise ValueError('Silent baseline readback mismatch')
-                states.append(state)
-    result = {'state': 'ready', 'config': config, 'member_role_name': member_role['name'],
-        'member_view_history': True, 'bot_view_send': True,
-        'seeded_ids': [x['lesson_id'] for x in seed()['lessons']], 'seed_receipts_verified': len(states) + 1,
-        'announcements_enabled': False, 'messages_posted': 0}
-    with ledger.connection() as conn:
-        if not ledger.insert(conn, 'setup', 'v1', result):
-            conn.execute('UPDATE gbop_watch_runtime SET state=? WHERE id=? AND owner=?',
-                         (encoded(result), ledger.key('setup', 'v1'), ledger.owner))
-    return result
+    def seed_and_record():
+        receipts = Receipts(db, guild, channel['id'])
+        receipts.bootstrap()
+        states = []
+        with receipts.connection() as conn:
+            for lesson in seed()['lessons']:
+                for kind, identity in (('lesson', lesson['lesson_id']), ('url', lesson['url'])):
+                    row = conn.execute('SELECT state FROM gbop_watch_runtime WHERE id=? AND owner=?',
+                                       (receipts.key(kind, identity), receipts.owner)).fetchone()
+                    state = json.loads(row['state']) if row else {}
+                    if (state.get('state') != 'seeded' or state.get('lesson_id') != lesson['lesson_id']
+                            or state.get('channel_id') != str(channel['id'])):
+                        raise ValueError('Silent baseline readback mismatch')
+                    states.append(state)
+        result = {'state': 'ready', 'config': config, 'member_role_name': member_role['name'],
+            'member_view_history': True, 'bot_view_send': True,
+            'seeded_ids': [x['lesson_id'] for x in seed()['lessons']], 'seed_receipts_verified': len(states) + 1,
+            'announcements_enabled': False, 'messages_posted': 0}
+        with ledger.connection() as conn:
+            if not ledger.insert(conn, 'setup', 'v1', result):
+                conn.execute('UPDATE gbop_watch_runtime SET state=? WHERE id=? AND owner=?',
+                             (encoded(result), ledger.key('setup', 'v1'), ledger.owner))
+        return result
+    return await asyncio.to_thread(seed_and_record)
 
 
 async def run_setup(db, guild, role, bot, token):
