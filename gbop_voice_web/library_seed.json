@@ -1,0 +1,43 @@
+{
+  "library_id": "appgprj_6b15c61f3fd4819185eff59f8ae38870",
+  "seeded_through": "2026-12-09T01:41:32Z",
+  "source_commit": "e2159d38eaf78ef95788bf21242a405ecfa6b062",
+  "lessons": [
+    {
+      "lesson_id": "crt",
+      "title": "CRT Variant Subtypes",
+      "takeaway": "Learn CRT variants V1–V6 through definitions and chart examples, including the differences between V1 and V3.",
+      "url": "https://gtop-crt-variant-subtypes.valid-pear-8499.chatgpt.site/"
+    },
+    {
+      "lesson_id": "model-1",
+      "title": "Model 1 & Souper Soup",
+      "takeaway": "Explore Model 1 and Souper Soup through hourly and daily timeframe context, failed swings, and entry confirmation.",
+      "url": "https://model1-souper-soup-lesson.valid-pear-8499.chatgpt.site/"
+    },
+    {
+      "lesson_id": "breaker",
+      "title": "Breaker Blocks as Inverted Order Blocks",
+      "takeaway": "Learn how a failed order block becomes a breaker, and how mitigation differs from violation.",
+      "url": "https://breaker-blocks-inverted-order-blocks.valid-pear-8499.chatgpt.site/"
+    },
+    {
+      "lesson_id": "v7-part-1",
+      "title": "From Adverse Closure to the Next Relevant Range",
+      "takeaway": "How an adverse closure makes the closing candle the next relevant range, and what its directional promise does and doesn’t tell you.",
+      "url": "https://gtop-v7-part-1-2026.valid-pear-8499.chatgpt.site/"
+    },
+    {
+      "lesson_id": "v7-part-2",
+      "title": "Anticipating Candle Order",
+      "takeaway": "Compare high-first and low-first candle sequences, and see how directional bias shapes which one you expect next.",
+      "url": "https://gtop-v7-part-2-2026.valid-pear-8499.chatgpt.site/"
+    },
+    {
+      "lesson_id": "timed-ranges",
+      "title": "The Fractal Nuance of Timed Ranges",
+      "takeaway": "A close look at the 12:59 vs. 1:00 GCT cutoff and how M1 and M15 show the same sweep.",
+      "url": "https://gtop-fractal-nuance-time-ranges.valid-pear-8499.chatgpt.site/"
+    }
+  ]
+}
