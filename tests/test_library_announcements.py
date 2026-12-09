@@ -328,14 +328,15 @@ class DestinationTests(unittest.IsolatedAsyncioTestCase):
         client = Mock(); client.is_closed.side_effect = [False, True]
         client.wait_until_ready = AsyncMock()
         catalog = Mock(); catalog.close = AsyncMock()
-        sender = Mock(); sender.close = AsyncMock()
+        sender = Mock(); sender.close = AsyncMock(); sender.verify = AsyncMock()
         with patch.object(runtime, 'PublicCatalog', return_value=catalog), \
              patch.object(runtime, 'ChannelSender', return_value=sender), \
              patch.object(runtime, 'Receipts') as receipts, \
-             patch.object(runtime, 'poll_once', new=AsyncMock(return_value={'sent':0,'held':0})) as poll, \
+             patch.object(runtime, 'poll_once', new=AsyncMock(return_value={'sent':0,'held':0,'known':0})) as poll, \
              patch.object(runtime.asyncio, 'sleep', new=AsyncMock()):
             db = Mock()
             await runtime.run_loop(client, db, config, 'synthetic')
+            sender.verify.assert_awaited_once()
             poll.assert_awaited_once_with(receipts.return_value, catalog, sender)
             catalog.close.assert_awaited_once(); sender.close.assert_awaited_once()
 

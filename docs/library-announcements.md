@@ -4,6 +4,16 @@ This private branch adds one channel announcer to current main `bf7f98e42565c4d6
 The December 9 hosting check passed (396 five-minute samples, peak 66.5%, no restarts/error logs). The public six-lesson manifest was deployed and parsed with zero eligible announcements.
 This setup release keeps announcements disabled. The explicitly approved one-shot setup may create only #gtop-library under the existing unique Education category, using the existing configured member role and bot; it never changes existing channel permissions or posts messages. It verifies effective access and 13 silent baseline receipts, then logs the exact reviewed destination. Activation is a separate reviewed step.
 
+## Verified activation — December 9
+
+Setup release 9c8562138c461d1bcf6638fe5d179fb1a9f92b48 returned ready at 14:41:21 UTC.
+Channel 1580232885867122688 is pinned with GBOP Access role 1551154588701163610
+and bot 1551141393538359376. Effective member View/History and bot View/Send passed.
+All 13 PostgreSQL baseline receipts were read back; zero messages were posted.
+This activation revision disables one-time setup and requires the existing env gate
+GBOP_LIBRARY_ANNOUNCEMENTS=1. Startup verifies access even with no new lessons and logs
+one compact first-poll receipt. No member-facing smoke-test post is allowed.
+
 ## Destination
 
 - G.T.O.P guild: `1266909944901533766`, verified in the signed-in Discord UI.
@@ -70,7 +80,7 @@ and at most 200 catalog entries; larger catalogs need an explicit manifest-versi
 
 The exact six baseline lessons are seeded transactionally in existing backend-only `gbop_watch_runtime` rows
 under `library_publication_v1:`. There is no runtime DDL, new data API grant or change to the market watcher lease.
-Production PostgreSQL permissions/locking have **not** been tested by the offline SQLite suite.
+The live setup verified PostgreSQL seed writes and readback on December 9. Concurrent-send and failure-path guarantees were tested offline; no synthetic message was sent to members.
 
 A durable pending claim is committed before one single-attempt REST POST to the exact channel. Identity and
 URL reservations prevent repeated polls, concurrent workers, title edits, reordering, republishing, renaming a
