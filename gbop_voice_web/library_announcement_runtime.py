@@ -96,11 +96,17 @@ async def run_loop(client, db, config, token):
         return client.is_ready() and await destination_allowed(sender.client, config)
     sender = ChannelSender(token, config['bot_id'], config['channel_id'], authorize=authorize)
     receipts = Receipts(db, config['guild_id'], config['channel_id'])
+    first_poll = True
     try:
         while not client.is_closed():
             await client.wait_until_ready()
             try:
+                await asyncio.wait_for(sender.verify(), timeout=30)
                 result = await asyncio.wait_for(poll_once(receipts, catalog, sender), timeout=90)
+                if first_poll:
+                    log.info('[GBOP-LIBRARY] active channel=%s seed=6 sent=%d held=%d known=%d access=verified',
+                             config['channel_id'], result['sent'], result['held'], result['known'])
+                    first_poll = False
                 if result['sent'] or result['held']:
                     log.info('Library announcements: sent=%d held=%d', result['sent'], result['held'])
             except Exception:

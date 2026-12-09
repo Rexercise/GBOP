@@ -1,11 +1,10 @@
 {
-  "enabled": false,
+  "enabled": true,
   "library_id": "appgprj_6b15c61f3fd4819185eff59f8ae38870",
   "guild_id": "1266909944901533766",
   "channel_name": "gtop-library",
-  "channel_id": null,
-  "member_role_id": null,
-  "bot_id": null,
-  "access_fingerprint": "",
-  "review_note": "G.T.O.P verified in Discord; no gtop-library in inspected channel list. Creation, exact channel ID and member/bot permission verification remain pending. Never fall back to playbook."
+  "channel_id": "1580232885867122688",
+  "member_role_id": "1551154588701163610",
+  "bot_id": "1551141393538359376",
+  "access_fingerprint": "fdcd6d526c8b909f04b6eed8c01128b02786fe1d72e3a270b7677af7e5f2fd9c"
 }
