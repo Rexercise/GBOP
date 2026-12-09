@@ -5160,6 +5160,10 @@ async def on_ready():
     global GBOP_CHECKIN_TASK
     from gbop_voice_web.market_watch_runtime import start_watch_runtime
     start_watch_runtime(client, db, GTOP_GUILD_ID, GTOP_OWNER_USER_ID, GTOP_MEMBER_ROLE_ID)
+    from gbop_voice_web.library_announcement_runtime import start_library_announcements
+    start_library_announcements(client, db, GTOP_GUILD_ID, GTOP_MEMBER_ROLE_ID, DISCORD_TOKEN)
+    from gbop_voice_web.library_channel_setup import start_library_setup
+    start_library_setup(client, db, GTOP_GUILD_ID, GTOP_MEMBER_ROLE_ID, DISCORD_TOKEN)
 
     if GBOP_CHECKIN_TASK is None or GBOP_CHECKIN_TASK.done():
         GBOP_CHECKIN_TASK = asyncio.create_task(_post_shift_checkin_loop())
