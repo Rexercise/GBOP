@@ -104,8 +104,9 @@ async def run_loop(client, db, config, token):
                 await asyncio.wait_for(sender.verify(), timeout=30)
                 result = await asyncio.wait_for(poll_once(receipts, catalog, sender), timeout=90)
                 if first_poll:
-                    log.info('[GBOP-LIBRARY] active channel=%s seed=6 sent=%d held=%d known=%d access=verified',
-                             config['channel_id'], result['sent'], result['held'], result['known'])
+                    print('[GBOP-LIBRARY] ' + json.dumps({
+                        'state': 'active', 'channel_id': config['channel_id'],
+                        'access': 'verified', **result}, sort_keys=True), flush=True)
                     first_poll = False
                 if result['sent'] or result['held']:
                     log.info('Library announcements: sent=%d held=%d', result['sent'], result['held'])
