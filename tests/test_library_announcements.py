@@ -333,9 +333,13 @@ class DestinationTests(unittest.IsolatedAsyncioTestCase):
              patch.object(runtime, 'ChannelSender', return_value=sender), \
              patch.object(runtime, 'Receipts') as receipts, \
              patch.object(runtime, 'poll_once', new=AsyncMock(return_value={'sent':0,'held':0,'known':0})) as poll, \
-             patch.object(runtime.asyncio, 'sleep', new=AsyncMock()):
+             patch.object(runtime.asyncio, 'sleep', new=AsyncMock()), \
+             patch('builtins.print') as output:
             db = Mock()
             await runtime.run_loop(client, db, config, 'synthetic')
+            output.assert_called_once()
+            self.assertIn('"state": "active"', output.call_args.args[0])
+            self.assertIn('"sent": 0', output.call_args.args[0])
             sender.verify.assert_awaited_once()
             poll.assert_awaited_once_with(receipts.return_value, catalog, sender)
             catalog.close.assert_awaited_once(); sender.close.assert_awaited_once()
