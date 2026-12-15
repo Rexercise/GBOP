@@ -84,14 +84,19 @@ jobs:
           cp /tmp/ff_calendar_thisweek.json ff_calendar_thisweek.json
           python - <<'PY'
           from datetime import datetime, timezone
+          import json
           from pathlib import Path
-          Path("ff_calendar_fetched_at.txt").write_text(
-              datetime.now(timezone.utc).isoformat() + "\n",
-              encoding="utf-8",
-          )
+          fetched_at = datetime.now(timezone.utc).isoformat()
+          Path("ff_calendar_fetched_at.txt").write_text(fetched_at + "\n", encoding="utf-8")
+          # One atomic file binds provenance to the rows. Legacy consumers keep
+          # the unchanged raw file; a fresh download of a stale mirror is not fresh news.
+          Path("ff_calendar_snapshot.json").write_text(json.dumps({
+              "version": 1, "fetched_at": fetched_at,
+              "events": json.loads(Path("ff_calendar_thisweek.json").read_text()),
+          }), encoding="utf-8")
           PY
 
-          git add ff_calendar_thisweek.json ff_calendar_fetched_at.txt
+          git add ff_calendar_thisweek.json ff_calendar_fetched_at.txt ff_calendar_snapshot.json
           if git diff --cached --quiet; then
             echo "Calendar cache already current."
             exit 0

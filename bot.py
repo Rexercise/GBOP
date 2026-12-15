@@ -100,6 +100,10 @@ from gbop_voice_web.forex_news import (
     format_red_folder_alert,
     get_high_impact_events,
 )
+from gbop_voice_web.forex_news import get_calendar_snapshot
+from gbop_voice_web.news_recall import (
+    NEWS_TOOLS, NEWS_PROMPT, economic_news_tool, owner_shift_calendar, calendar_excerpt,
+)
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -4444,6 +4448,7 @@ async def _broadcast_gbop_dm(
     shift_date=None,
     personalized_shift=None,
     news_summary="",
+    owner_news_summary="",
 ):
     sent = 0
     failed = 0
@@ -4480,6 +4485,11 @@ async def _broadcast_gbop_dm(
                     logger.exception("GBOP shift review unavailable user=%s shift=%s", member.id, checkin_shift)
                     member_text += "\n\nYour recorded-data review is unavailable right now; no performance or adherence conclusion was made."
             remaining_news = news_summary
+            owner_calendar = owner_news_summary if owner_news_summary and is_owner(member) else ""
+            if owner_calendar:
+                # Replace the owner's daily excerpt with one dated calendar
+                # field; member messages and their existing delivery keys stay intact.
+                remaining_news = ""
             if personalized_shift:
                 try:
                     member_text = await asyncio.to_thread(
@@ -4489,7 +4499,7 @@ async def _broadcast_gbop_dm(
                         member.id,
                         personalized_shift,
                         shift_date,
-                        news_summary=news_summary,
+                        news_summary="" if owner_calendar else news_summary,
                     )
                     remaining_news = ""
                     logger.info('GBOP pre-shift SS context built source=weekly_reports shift=%s date=%s',
@@ -4503,6 +4513,14 @@ async def _broadcast_gbop_dm(
 
             if remaining_news:
                 member_text = append_shift_news(member_text, remaining_news)
+
+            if owner_calendar:
+                if review_embed is None:
+                    review_embed = discord.Embed()
+                calendar_budget = min(1024, 6000 - len(review_embed) - len("Economic calendar"))
+                if calendar_budget >= 80:
+                    review_embed.add_field(name="Economic calendar",
+                        value=calendar_excerpt(owner_calendar, calendar_budget), inline=False)
 
             member = await _authorized_scheduled_member(member.id)
             if member is None:
@@ -4983,6 +5001,7 @@ async def _post_shift_checkin_loop():
                     personalized_shift = "night"
 
                 news_summary = ""
+                owner_news_summary = ""
                 if personalized_shift:
                     try:
                         news_events = await asyncio.to_thread(
@@ -4999,6 +5018,15 @@ async def _post_shift_checkin_loop():
                             personalized_shift,
                         )
 
+                try:
+                    snapshot = await asyncio.to_thread(get_calendar_snapshot)
+                    owner_news_summary = owner_shift_calendar(snapshot, now_eastern,
+                        phase="pre" if personalized_shift else "post",
+                        shift=personalized_shift or checkin_shift)
+                except Exception:
+                    logger.exception("GBOP owner calendar context unavailable")
+                    owner_news_summary = "Economic calendar unavailable; no empty-schedule conclusion was made."
+
                 sent, failed = await _broadcast_gbop_dm(
                     text,
                     event_key=event_key,
@@ -5006,6 +5034,7 @@ async def _post_shift_checkin_loop():
                     shift_date=shift_date,
                     personalized_shift=personalized_shift,
                     news_summary=news_summary,
+                    owner_news_summary=owner_news_summary,
                 )
                 if sent or failed:
                     logger.info(
@@ -5034,6 +5063,10 @@ async def _consume_checkin_reply(message):
     if denial:
         await message.reply(denial)
         return True
+    if message.author.id == GTOP_OWNER_USER_ID:
+        from gbop_voice_web.news_recall import is_news_request
+        if is_news_request(message.content):
+            return False
     reference = getattr(message, 'reference', None)
     reply_id = getattr(reference, 'message_id', None)
     if reference is not None and (reply_id is None
@@ -6355,6 +6388,7 @@ GBOP_AI_TOOLS.extend(WATCH_TOOLS)
 GBOP_AI_TOOLS.extend(JOURNAL_RECALL_TOOLS)
 GBOP_AI_TOOLS.extend(DELIVERY_TOOLS)
 GBOP_AI_TOOLS.extend(MIDPOINT_TOOLS)
+GBOP_AI_TOOLS.extend(NEWS_TOOLS)
 for _recall_tool in GBOP_AI_TOOLS:
     if _recall_tool.get('name') == 'get_journal_history':
         _recall_tool['description'] = 'List every owned trade/journal number with view=index, no identifiers needed; follow has_more/next_offset. Linked Trade # journals and standalone Legacy journals are distinct. view=detail reads executions, notes, feelings, SELF grade and photo notes. Ordinary last trade/journal returns newest substantive recorded information with linked context, including unfinished drafts, directly. Use date_basis=trade only for explicit actual chronology. Follow context_text pages; never send a DM for a question.'
@@ -6381,6 +6415,8 @@ def ai_execute_tool(user_id: int, name: str, args: dict):
     denial = member_access_error(db, GTOP_GUILD_ID, user_id, GTOP_OWNER_USER_ID)
     if denial:
         return {"ok": False, "error": denial}
+    if name == 'get_economic_news':
+        return economic_news_tool(user_id, GTOP_OWNER_USER_ID, args)
     if name in ('get_midpoint_preference', 'save_midpoint_preference'):
         from gbop_voice_web.midpoint_preferences import preference_tool
         return preference_tool(db, GTOP_GUILD_ID, user_id, GTOP_OWNER_USER_ID, name, args)
@@ -6436,9 +6472,18 @@ def ai_run_turn(user_id: int, user_text: str, photos=None, conversation_id=None)
     market_context.auth_provider = (db, GTOP_GUILD_ID, user_id)
     market_generation = market_context.begin_turn(user_text)
     conversation_tools = contextual_tools(GBOP_AI_TOOLS)
+    if any(tool.get('name') == 'get_economic_news' for tool in conversation_tools):
+        from gbop_voice_web.news_recall import owner_news_tools
+        conversation_tools = owner_news_tools(conversation_tools, user_id, GTOP_OWNER_USER_ID)
     init_ai_db()
 
     history = ai_recent_messages(user_id, limit=10)
+    news_enabled = any(t.get('name') == 'get_economic_news' for t in conversation_tools)
+    if news_enabled and not photos:
+        from gbop_voice_web.news_recall import direct_calendar_reply
+        answer = direct_calendar_reply(user_id, GTOP_OWNER_USER_ID, user_text, history)
+        if answer is not None:
+            return answer if market_context.current(market_generation) else 'This request was superseded by newer speech.'
     member_state = ai_member_context(user_id)
 
     input_items = [
@@ -6460,6 +6505,8 @@ def ai_run_turn(user_id: int, user_text: str, photos=None, conversation_id=None)
         input_items.append({'role': 'developer', 'content': prefetched})
     base_instructions = GTOP_AI_PROMPT + "\n\n" + member_state
     instructions = base_instructions + market_context.prompt()
+    if news_enabled:
+        instructions += "\n\n" + NEWS_PROMPT
 
     response = ai_client.responses.create(
         model=OPENAI_MODEL,
@@ -6687,10 +6734,14 @@ async def on_message(message: discord.Message):
         if len(answer) <= 1900:
             await message.reply(answer)
         else:
-            await message.reply(answer[:1900])
+            # A calendar row must remain with its time when the week spans messages.
+            split = answer.rfind("\n", 0, 1900) if "\nForex Factory · " in answer else -1
+            if split <= 0:
+                split = 1900
+            await message.reply(answer[:split])
             await ai_send_chunks(
                 message.channel,
-                answer[1900:].lstrip(),
+                answer[split:].lstrip(),
             )
         delivered_context.complete_response(answer, generation=delivered_generation,
             response_id=str(message.id), completed=True)
@@ -7068,6 +7119,9 @@ class GBOPRealtimeSession:
         self.market_delivery = MarketResponseDelivery(self.market_context,
             self._market_response_delivered)
         self.conversation_tools = contextual_tools(GBOP_AI_TOOLS)
+        if any(tool.get('name') == 'get_economic_news' for tool in self.conversation_tools):
+            from gbop_voice_web.news_recall import owner_news_tools
+            self.conversation_tools = owner_news_tools(self.conversation_tools, member.id, GTOP_OWNER_USER_ID)
         self.recovery_tools = self.conversation_tools
         self.authorize_tool = lambda: asyncio.to_thread(
             member_access_error, db, GTOP_GUILD_ID, self.member.id, GTOP_OWNER_USER_ID)
@@ -7100,6 +7154,8 @@ class GBOPRealtimeSession:
                         + "\n" + preference_context(db, GTOP_GUILD_ID, self.member.id))
         self._market_base_instructions = (build_voice_instructions(CANONICAL_KNOWLEDGE, MARKET_PROMPT, member_state)
                                           + "\n\n" + MIDPOINT_PROMPT)
+        if any(t.get('name') == 'get_economic_news' for t in getattr(self, 'conversation_tools', ())):
+            self._market_base_instructions += "\n\n" + NEWS_PROMPT
         context = getattr(self, 'market_context', None)
         return self._market_base_instructions + (context.prompt() if context is not None else '')
 

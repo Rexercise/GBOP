@@ -6,11 +6,15 @@ import logging
 import math
 import os
 import time
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable
 import httpx
 from zoneinfo import ZoneInfo
+from gbop_voice_web.calendar_snapshot import (
+    CalendarSnapshot, failed_snapshot, normalize_snapshot, ny_time,
+)
 
 
 logger = logging.getLogger("gbop.forex_news")
@@ -22,6 +26,10 @@ FF_CALENDAR_URL = os.getenv(
 FF_CACHE_URL = os.getenv(
     "GBOP_FF_CACHE_URL",
     "https://raw.githubusercontent.com/Rexercise/GBOP/calendar-cache/ff_calendar_thisweek.json",
+)
+FF_SNAPSHOT_URL = os.getenv(
+    "GBOP_FF_SNAPSHOT_URL",
+    "https://raw.githubusercontent.com/Rexercise/GBOP/calendar-cache/ff_calendar_snapshot.json",
 )
 FF_NEWS_LEAD_MINUTES = max(
     1,
@@ -45,6 +53,8 @@ EASTERN_TZ = ZoneInfo("America/New_York")
 _CACHE_EVENTS: list["ForexNewsEvent"] = []
 _CACHE_LAST_ATTEMPT_MONO: float | None = None
 _CACHE_LAST_SUCCESS_MONO: float | None = None
+_CACHE_SNAPSHOT: CalendarSnapshot | None = None
+_CACHE_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +146,7 @@ def parse_high_impact_events(
     return events
 
 
-def _download_calendar_payload() -> Any:
+def _download_calendar_payload() -> tuple[Any, CalendarSnapshot]:
     """Prefer Forex Factory directly, then fall back to GBOP's GitHub mirror."""
     headers = {
         "User-Agent": (
@@ -156,6 +166,7 @@ def _download_calendar_payload() -> Any:
     ) as client:
         for source, url in (
             ("forex_factory", FF_CALENDAR_URL),
+            ("github_snapshot", FF_SNAPSHOT_URL),
             ("github_cache", FF_CACHE_URL),
         ):
             try:
@@ -164,11 +175,21 @@ def _download_calendar_payload() -> Any:
                 payload = response.json()
                 if not isinstance(payload, (list, dict)):
                     raise ValueError("calendar payload is not JSON rows")
-                if source == "github_cache":
+                retrieved = datetime.now(EASTERN_TZ)
+                source_at = retrieved if source == "forex_factory" else None
+                if source == "github_snapshot":
+                    if not isinstance(payload, dict) or payload.get('version') != 1:
+                        raise ValueError('Invalid calendar snapshot envelope')
+                    source_at = ny_time(payload.get('fetched_at'))
+                    if source_at is None:
+                        raise ValueError('Missing calendar snapshot timestamp')
+                snapshot = normalize_snapshot(payload, source=source,
+                    retrieved_at=retrieved, source_at=source_at)
+                if source.startswith("github"):
                     logger.info(
                         "Forex Factory direct feed unavailable; using GBOP GitHub calendar cache."
                     )
-                return payload
+                return payload, snapshot
             except Exception as exc:
                 status = (
                     exc.response.status_code
@@ -189,10 +210,23 @@ def _download_calendar_payload() -> Any:
 
 
 def get_high_impact_events(*, force: bool = False) -> list[ForexNewsEvent]:
-    """Fetch with a one-hour cache and keep stale data if a refresh fails."""
+    """Legacy alert/report projection of the same cached calendar snapshot."""
+    with _CACHE_LOCK:
+        get_calendar_snapshot(force=force)
+        return list(_CACHE_EVENTS)
+
+
+def get_calendar_snapshot(*, force: bool = False) -> CalendarSnapshot:
+    """Coalesce reads; retain provenance and mark failed refreshes explicitly."""
+    with _CACHE_LOCK:
+        return _get_calendar_snapshot(force=force)
+
+
+def _get_calendar_snapshot(*, force: bool = False) -> CalendarSnapshot:
     global _CACHE_EVENTS
     global _CACHE_LAST_ATTEMPT_MONO
     global _CACHE_LAST_SUCCESS_MONO
+    global _CACHE_SNAPSHOT
 
     now_mono = time.monotonic()
 
@@ -201,28 +235,38 @@ def get_high_impact_events(*, force: bool = False) -> list[ForexNewsEvent]:
             _CACHE_LAST_SUCCESS_MONO is not None
             and now_mono - _CACHE_LAST_SUCCESS_MONO < FF_REFRESH_SECONDS
         ):
-            return list(_CACHE_EVENTS)
+            return _CACHE_SNAPSHOT or CalendarSnapshot()
         if (
             _CACHE_LAST_ATTEMPT_MONO is not None
             and now_mono - _CACHE_LAST_ATTEMPT_MONO < FF_RETRY_SECONDS
         ):
-            return list(_CACHE_EVENTS)
+            return _CACHE_SNAPSHOT or CalendarSnapshot()
 
     _CACHE_LAST_ATTEMPT_MONO = now_mono
 
     try:
-        payload = _download_calendar_payload()
+        payload, snapshot = _download_calendar_payload()
         events = parse_high_impact_events(payload)
     except Exception as exc:
         logger.warning(
             "Forex Factory calendar fetch failed; using cached events: %s",
             str(exc)[:300],
         )
-        return list(_CACHE_EVENTS)
+        _CACHE_SNAPSHOT = failed_snapshot(_CACHE_SNAPSHOT)
+        return _CACHE_SNAPSHOT
 
     _CACHE_EVENTS = events
+    _CACHE_SNAPSHOT = snapshot
     _CACHE_LAST_SUCCESS_MONO = time.monotonic()
-    return list(_CACHE_EVENTS)
+    # Report public feed coverage only, once per refresh. Never log user queries.
+    print('[GBOP-CALENDAR]', 'source=' + snapshot.source,
+          'week_ny=' + (snapshot.start.date().isoformat() if snapshot.start else 'unknown'),
+          'freshness=' + snapshot.freshness(datetime.now(EASTERN_TZ)),
+          'issues=' + str(len(snapshot.issues)), 'events=' + str(len(snapshot.events)),
+          'usd=' + str(sum(e.currency == 'USD' for e in snapshot.events)),
+          'usd_high=' + str(sum(e.currency == 'USD' and e.impact == 'High' for e in snapshot.events)),
+          flush=True)
+    return snapshot
 
 
 def format_pre_shift_news(
