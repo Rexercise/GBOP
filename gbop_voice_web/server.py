@@ -1647,7 +1647,7 @@ async def live_session(request: Request):
         + "\nDiscord and browser use this member's same saved records. Delegate requests for current trade, "
         "journal or risk state to the backend. Do not create a new trade just because the member changed "
         "devices or switched between Discord and browser voice.")
-    if user_id == OWNER_USER_ID:
+    if session.get("is_owner") is True:
         member_instructions += ("\nDelegate economic calendar and news requests to the backend, including "
             "follow-ups like 'broader US'. Keep the actual date window and currencies. Never answer from memory.")
     if not risk_profile["configured"]:
