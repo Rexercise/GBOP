@@ -13,6 +13,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from gbop_voice_web.market_watch import WATCH_TOOLS, WATCH_NAMES, WATCH_PROMPT, watch_tool, init_watches
+from gbop_voice_web.news_recall import (
+    NEWS_TOOLS, NEWS_PROMPT, economic_news_tool,
+)
 from gbop_voice_web.journal_recall import history as recall_journal_history, send_history as send_journal_history, JOURNAL_RECALL_TOOLS, JOURNAL_RECALL_PROMPT, RECALL_SELECTORS
 from gbop_voice_web.delivery_receipts import DELIVERY_TOOLS, DELIVERY_PROMPT, delivery_status
 from gbop_voice_web.midpoint_preferences import TOOLS as MIDPOINT_TOOLS, MIDPOINT_PROMPT, LIVE_MIDPOINT_PROMPT
@@ -1044,6 +1047,7 @@ TOOLS.extend(WATCH_TOOLS)
 TOOLS.extend(JOURNAL_RECALL_TOOLS)
 TOOLS.extend(DELIVERY_TOOLS)
 TOOLS.extend(MIDPOINT_TOOLS)
+TOOLS.extend(NEWS_TOOLS)
 for _recall_tool in TOOLS:
     if _recall_tool.get('name') == 'get_journal_history':
         _recall_tool['description'] = 'List every owned trade/journal number with view=index, no identifiers needed; follow has_more/next_offset. Linked Trade # journals and standalone Legacy journals are distinct. view=detail reads executions, notes, feelings, SELF grade and photo notes. Ordinary last trade/journal returns newest substantive recorded information with linked context, including unfinished drafts, directly. Use date_basis=trade only for explicit actual chronology. Follow context_text pages; never send a DM for a question.'
@@ -1061,6 +1065,8 @@ def run_tool(user_id: int, name: str, args: dict, confirmation_token=None):
     denial = member_access_error(db, GTOP_GUILD_ID, user_id, OWNER_USER_ID)
     if denial:
         return {"ok": False, "error": denial}
+    if name == 'get_economic_news':
+        return economic_news_tool(user_id, OWNER_USER_ID, args)
     if name in ('get_midpoint_preference', 'save_midpoint_preference'):
         from gbop_voice_web.midpoint_preferences import preference_tool
         return preference_tool(db, GTOP_GUILD_ID, user_id, OWNER_USER_ID, name, args)
@@ -1186,6 +1192,14 @@ def run_backend(history: list[dict[str, str]], user_id: int, market_context=None
         if market_generation is None:
             return 'This request was superseded by newer speech.'
         conversation_tools = contextual_tools(TOOLS)
+        if any(tool.get('name') == 'get_economic_news' for tool in conversation_tools):
+            from gbop_voice_web.news_recall import owner_news_tools
+            conversation_tools = owner_news_tools(conversation_tools, user_id, OWNER_USER_ID)
+            from gbop_voice_web.news_recall import direct_calendar_reply
+            last_user = max((i for i, item in enumerate(history) if item.get('role') == 'user'), default=0)
+            reply = direct_calendar_reply(user_id, OWNER_USER_ID, user_text, history[:last_user])
+            if reply is not None:
+                return reply if market_context.current(market_generation) else 'This request was superseded by newer speech.'
         # Snapshot before any tool runs: preview and deletion cannot occur in the
         # same backend request, even if the model attempts both.
         pending = PENDING_JOURNAL_DELETIONS.get(user_id)
@@ -1219,6 +1233,8 @@ def run_backend(history: list[dict[str, str]], user_id: int, market_context=None
         if prefetched:
             items.append({'role': 'developer', 'content': prefetched})
         turn_instructions = BACKEND_PROMPT
+        if any(t.get('name') == 'get_economic_news' for t in conversation_tools):
+            turn_instructions += "\n\n" + NEWS_PROMPT
         response = client.responses.create(
             model=BACKEND_MODEL,
             instructions=turn_instructions + market_context.prompt(),
@@ -1631,6 +1647,9 @@ async def live_session(request: Request):
         + "\nDiscord and browser use this member's same saved records. Delegate requests for current trade, "
         "journal or risk state to the backend. Do not create a new trade just because the member changed "
         "devices or switched between Discord and browser voice.")
+    if user_id == OWNER_USER_ID:
+        member_instructions += ("\nDelegate economic calendar and news requests to the backend, including "
+            "follow-ups like 'broader US'. Keep the actual date window and currencies. Never answer from memory.")
     if not risk_profile["configured"]:
         member_instructions += ("\nAt the first natural opening, invite personal risk setup: "
             "What percentage of your account do you want your total thesis risk budget to represent? "
