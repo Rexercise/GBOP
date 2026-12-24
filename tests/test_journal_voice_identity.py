@@ -17,7 +17,7 @@ class VoiceIdentityRecoveryTests(unittest.TestCase):
         before = list(self.conn.iterdump())
         failed = self.call('stage_journal_story', {
             'new_draft':True, 'new_trade':True,
-            'raw_story':'I traded gold and lost. My exact entry and R are unknown.',
+            'raw_story':'My exact entry and R are unknown.',
             'story_json':'{"asset":"XAUUSD","reported_outcome":"loss"}'}, text=None)
         self.assertEqual(failed['status'], 'new_draft_intent_required', failed)
         self.assertFalse(failed['persisted'])

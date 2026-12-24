@@ -34,6 +34,12 @@ def narrated_direction(text, *, answering=False):
         r'\bmy\s+' + token + r'\s+(?:trade|position|entry|setup|play)\b',
         r'\b(?:correct|change|set|update)\b[^.;!?\n]{0,60}\bdirection\s+to\s+' + token + r'\b',
     )
+    # A missed setup may point the other way. Scope the adverb to the attempt.
+    for match in re.finditer(r"\b(?:I|we) (?:went for|took|traded) [^,.;!?\n]{1,75}?\b(bullish|bearish)ly\b", source, re.I):
+        clause = _clause(source, match.start(), match.end())
+        lead = clause.split(match[0],1)[0]
+        if not _NON_ACTUAL.search(lead + match[0]) and not re.search(r'\b(?:or|maybe|missed|said)\b', match[0], re.I):
+            found.append((direction(match[1]), match[0]))
     for pattern in patterns:
         for match in re.finditer(pattern, source, re.I):
             clause = _clause(source, match.start(), match.end())

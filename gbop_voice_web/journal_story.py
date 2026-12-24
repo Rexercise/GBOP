@@ -23,9 +23,16 @@ whole narration as an unfinished, editable journal BEFORE any follow-up question
 This uses the existing conversation, with no extra command, form or save step.
 For voice, raw_story must faithfully transcribe the current journaling passage;
 never put unrelated conversation, imagined wording, passwords or audio in it.
-Typed member wording is captured by the server. Resume get_journal_story after a
-pause/reconnect and patch the SAME draft_id; never restart known facts or entries.
-If several unfinished journals exist, ask which one using their returned titles.
+Typed member wording is captured by the server. Fresh trade narration starts a
+new journal by default. Never offer an old/new menu or look up similar trades.
+Use new_draft=true, no draft_id or trade_number for a fresh story. For follow-ups
+patch the SAME draft_id. Retrieve a prior journal only on an explicit request to
+resume, add or correct it. Clarify once only if that target is ambiguous.
+Keep missed setups separate from the position taken. Adverse movement alone
+does not establish an exit or loss. Leave status, P/L and outcome unknown.
+Keep 'today' in the first passage. Read the absolute New York date in the recap
+before explicit finalization. Never ask again for a date already supplied.
+Silently repair extraction mistakes. Never narrate tool retries or worker state.
 RANGE REFERENCES: retain the member's range wording in raw_story. The server can
 resolve supported named New York windows without technical IDs. When range_next_tool
 is resolve_market_range, call it with the member's words, then read this same draft.
@@ -93,14 +100,15 @@ clearly marked as reported context, not verified GTOP classifications.
 Patch new/corrected facts only, keeping stable entry_index values. Corrections keep
 raw narration and an audit trail. Never infer risk, P/L, results, fills, closure,
 or historical dates. Preserve approximate/cross-midnight time wording verbatim;
-a candle label is not a fill timestamp. Ask once for useful missing date/entry/exit
-context after saving, without blocking narration or repeating known information.
+a candle label is not a fill timestamp. Ask once only for a material missing fact,
+then use one recap. Leave skipped or optional details unknown.
 Respect explicit do-not-record/preview-only requests; those remain session-only.
 Never claim durable saving if persisted is false or a tool returns an error.
 Unfinished drafts stay out of performance and execution records. save_journal_story
 FINALIZES only on an explicit save/finalize/finish request. Starting to journal does
 not finalize it. Finalization may keep unknowns null. Confirm the actual returned
-Trade # and receipt. Read/reconcile existing matching trades before finalization;
+Trade # and receipt. On a stalled save check that exact draft once without
+repeating the write. If still unverified, say so and offer to resume that draft;
 never create another trade just because an answer was interrupted. open_trade,
 add_entry and close_trade remain for separately grounded actual executions with
 known required facts, never substitutes for narrative capture.
@@ -115,8 +123,8 @@ and keep its Trade #. If "remove the R" is ambiguous, retain the narration and
 ask at most one brief clarification about risk versus result; saving still works.
 Use stage_journal_story for narration even if it describes only one execution.
 For voice, retain the member's new/separate-trade request in raw_story as well as
-the trade facts. If new_trade intent is unverified, retain the draft and resolve
-that identity on the SAME draft_id. Never switch to open_trade or demand R/tier
+the trade facts. If an existing update is ambiguous, retain the draft and resolve
+the intended target on the SAME draft_id. Never switch to open_trade or demand R/tier
 merely because narrative staging needs correction. A draft is not an execution.
 """
 
@@ -196,7 +204,73 @@ def _finalize_request(text):
 
 def _journaling_request(text):
     return bool(text and not _save_optout(text) and re.search(
-        r"(?:^|[.;!?]\s*)(?:(?:please|okay|ok|yes)[, ]+|(?:can|could|would) you (?:please )?|(?:let's|lets|let us) |I (?:want|need) to )?(?:journal|log|record|document|resume|continue)\b.*(?:journal|trade|story|entry|\bI\b|NAS|bought|sold)|^(?:journal|log)\b",text,re.I))
+        r"(?:^|[.;!?]\s*)(?:(?:please|okay|ok|yes)[, ]+|(?:can|could|would) you (?:please )?|(?:let's|lets|let us) |I (?:want|need|would like) to |I'd like to )?(?:journal|log|record|document|resume|continue)\b.*(?:journal|trade|story|entry|\bI\b|NAS|bought|sold)|^(?:journal|log)\b",text,re.I))
+
+
+def fresh_narration(text):
+    """Identify a journal opener or a first-person trade, never a tool flag."""
+    if not isinstance(text,str) or _save_optout(text):
+        return False
+    text = re.sub(r'"[^"\n]*"|“[^”\n]*”|(?<!\w)\'[^\'\n]*\'(?!\w)', ' ', text.replace('’', "'"))
+    text = re.sub(r'^\s*(?:gbop|gbap)[,\s]+', '', text, flags=re.I)
+    if re.search(r"\b(?:resume|continue|correct(?:ion)?|update|edit|append|add to|same trade|"
+                 r"existing (?:trade|journal)|(?:reported|previous|earlier|old) (?:trade|journal)|trade (?:number|no\.)\s*\d+|scratch that|"
+                 r"not a (?:new|separate)|hypothetical|example|pretend|imagine|suppose|never mind|cancel that)\b"
+                 r"|\btrade\s*#\s*\d+|\b(?:re[- ]?entry|re[- ]?entered|added to)\b", text, re.I):
+        return False
+    if re.fullmatch(r'\s*(?:a )?(?:separate (?:new )?|new |fresh )journal(?: entry)?[.!\s]*', text, re.I):
+        return True
+    if _journaling_request(text) and re.search(
+            r"\b(?:journal|log|record|document) (?:my |today's )(?:\w+ ){0,3}trades?\b", text, re.I):
+        return True
+    # Limit negation to the lead-in. A later "it didn't work" is still a trade.
+    for clause in re.split(r'[.;!?\n]', text):
+        match = re.search(r"\b(?:I|we)\s+(?:just |also )?(?:traded|shorted|went (?:for|long|short)|"
+                          r"caught|entered (?!at|around|about|near)|opened (?!the chart)|"
+                          r"(?:bought|sold|took) (?!half|profit|a partial|a loss|it off|some|the rest))\b", clause, re.I)
+        if match and not re.search(r"\b(?:if|unless|would have|maybe|said|never|don't|do not|not a|didn't|did not)\b",
+                                   clause[:match.start()], re.I):
+            return True
+    # Spoken fragments can be complete trade narratives without a verb.
+    # A bare asset/bias update is not sufficient to override a prior target.
+    from gbop_voice_web.journal_inference import _ASSETS, _PLAYS, _NON_ACTUAL, _positive_mentions
+    return bool(not _NON_ACTUAL.search(text) and '?' not in text
+                and _positive_mentions(text,_ASSETS) and _positive_mentions(text,_PLAYS)
+                and re.search(r'\b(?:long|short|bullish|bearish|entry|filled)\b', text, re.I)
+                and not re.search(r'\b(?:missed|watched|skipped|review|show|their|his|her)\b', text, re.I))
+
+
+def journal_today(text, timestamp):
+    """Resolve an explicit journal day, not a chart reference or save time."""
+    if timestamp is None or not text or re.search(
+            r"\b(?:yesterday|tomorrow|midnight|timezone|time zone|local time|UTC|GMT|not today|"
+            r"last night|last week|earlier this week)\b|\d{4}-\d\d-\d\d", text, re.I):
+        return None
+    if re.search(r"\b(?:(?:trades?|trading day|day shift|day session|journal) (?:from |for |was |is )?today\b(?!['’]s)"
+                 r"|today['’]s (?:trades?|trading day|day shift|day session)\b)", text, re.I) or re.fullmatch(
+                     r"\s*(?:it was |that was )?today[.! ]*", text, re.I):
+        from zoneinfo import ZoneInfo
+        return datetime.fromtimestamp(timestamp, ZoneInfo('America/New_York')).date().isoformat()
+    return None
+
+
+def _start_story(context, args, text, fresh):
+    """A follow-up belongs to the active capture. Never adopt an unrelated draft."""
+    current = getattr(context, '_journal_story', None) or {}
+    passages = current.get('raw_story', [])
+    if passages and passages[-1].get('source_key') == f'{context.session_id}:{context.generation}' and passages[-1]['text'] == text:
+        return False  # automatic typed capture followed by structured extraction
+    if args.get('draft_id') or args.get('trade_number') is not None:
+        return False
+    if not fresh:
+        return args.get('new_draft') is True
+    # A journal opener can be staged before its first narrated execution.
+    return not _waiting_for_story(current)
+
+
+def _waiting_for_story(draft):
+    return bool(draft.get('new_trade') and not draft.get('trade_number') and not any(
+        draft['values'].get(k) for k in ('asset','play','entries','context_notes','direction','decision_notes','reported_outcome')))
 
 
 def _bind_loaded(context,draft,*,generation=None):
@@ -265,10 +339,10 @@ def begin_story_turn(context,text,*,generation=None):
     if is_discard_request(text, context):return
     # The daily organizer owns setup attribution. Never pour a multi-trade
     # passage into the single-trade inference path on the next turn.
-    if draft and draft.get('kind') == 'journal_day':return
+    if draft and draft.get('kind') == 'journal_day' and not fresh_narration(text):return
     # Audio has no local transcript; its first stage tool records the passage.
     if not _journaling_request(text) or not getattr(context,'auth_provider',None):return
-    if re.search(r'\b(?:my|the|whole|trading) day\b|\b(?:multiple|several|all my) trades\b',text,re.I):
+    if re.search(r'\b(?:my|the|whole|trading) day\b|\b(?:multiple|several|all my) trades\b|\bmy trades (?:from |for )?today\b',text,re.I):
         from gbop_voice_web.journal_day import stage_day
         db,guild,user=context.auth_provider
         try:
@@ -363,7 +437,7 @@ def story_prompt_context(context):
         'draft_id':draft['id'],'persisted':draft.get('persisted',False),
         'story':draft['values'],'provenance':draft.get('provenance',{}),**_raw_page(draft),
         'journal_range':range_summary(draft.get('journal_range')),'range_question':draft.get('range_question'),
-        'instruction':'Keep this draft, read all raw narration pages via get_journal_story before questions, capture new narration first, use known facts and invite corrections. Finalize only on explicit request.'},ensure_ascii=False)
+        'instruction':'Use this ID for follow-ups only. Fresh trade narration starts separately without an identity question. Finalize only on explicit request.'},ensure_ascii=False)
 
 
 def _direction(value):
@@ -487,6 +561,7 @@ def compact_review(values):
         decision = '; '.join(e['notes'] for e in entries if e.get('notes')) or None
     return {'asset': values.get('asset') or 'unknown', 'play': values.get('play') or 'unknown',
             'direction':values.get('direction') or 'unknown',
+            'trade_date':values.get('trade_date') or 'unknown', 'session':values.get('session') or 'unknown',
             'objective':excerpt(values.get('objective')) or 'unknown',
             'objective_status':values.get('objective_status') or 'unknown',
             'reported_evidence': excerpt(values.get('evidence_notes') or values.get('context_notes')) or 'not reported',
@@ -505,9 +580,11 @@ def compact_review(values):
 def _question(draft):
     values=draft['values'];candidates=[]
     if draft.get('new_trade_confirmation_required'):
-        candidates.append(('identity:trade','Is this a separate new trade, or which existing Trade # should I update?'))
+        candidates.append(('identity:trade','Which trade did you mean to update?'))
     if draft.get('validation_issue'):
         candidates.append(('validation:'+draft['validation_issue'],('The narration is saved. Confirm or leave unknown the account facts that need clarification: '+draft['accounting_issue']) if draft.get('accounting_issue') else 'The narration is saved, but the reported times conflict. What is the corrected entry or exit date and time?'))
+    if _waiting_for_story(draft) and not candidates:
+        return None,None
     if not values.get('asset'):
         candidates.append(('identity:asset','What asset should this journal use?'))
     if not values.get('direction') or draft.get('direction_status','').startswith('conflicting'):
@@ -519,7 +596,7 @@ def _question(draft):
             candidates.append(('boundary:'+text,'Which boundary do you mean in “'+text+'”: the candle high, or another specific level?'))
     if not values.get('trade_date') and not values.get('reported_entry_at') and not any(e.get('reported_entry_at') for e in values.get('entries',[])):
         candidates.append(('chronology:date','What day was this trade? Approximate is fine; I’ll keep the date unknown if you’re not sure.'))
-    elif not any(values.get(k) for k in ('reported_entry_at','reported_entry_time_text')) and not any(any(e.get(k) for k in ('reported_entry_at','reported_entry_time_text')) for e in values.get('entries',[])):
+    elif not draft.get('new_trade') and not any(values.get(k) for k in ('reported_entry_at','reported_entry_time_text')) and not any(any(e.get(k) for k in ('reported_entry_at','reported_entry_time_text')) for e in values.get('entries',[])):
         candidates.append(('chronology:entry','About when did you enter? You can give an approximate time or leave it unknown.'))
     for key,text in candidates:
         if key not in draft['asked']:
@@ -550,25 +627,34 @@ def _public(draft, context,raw_offset=0):
     draft['question']={'key':key,'text':question,'generation':context.generation} if question else None
     saved = draft.get('saved_revision') == draft['revision']
     return {'ok':True,'status':'saved' if saved else 'draft','saved':saved,'persisted':draft.get('persisted',False),'draft_status':draft.get('draft_status','session_only'),'created_at':draft.get('created_at'),'updated_at':draft.get('updated_at'),'provenance':deepcopy(draft.get('provenance',{})),'draft_id':draft['id'],'revision':draft['revision'],
-            'trade_number':draft.get('trade_number'),'story':deepcopy(draft['values']),
+            'new_trade':draft.get('new_trade',False),'trade_number':draft.get('trade_number'),'story':deepcopy(draft['values']),
             'journal_range':range_summary(draft.get('journal_range')),'range_question':draft.get('range_question'),
             'range_next_tool':('resolve_market_range' if getattr(context,'_journal_range_request',None) else None),
             'draft_summary':render_story(draft['values']),'review_before_finalize':compact_review(draft['values']),'account_closeout':account_closeout(draft['values']),'next_question':question,**_raw_page(draft,raw_offset),
-            'validation_issue':draft.get('validation_issue'),'ready_to_finalize':not bool(draft.get('validation_issue') or draft.get('new_trade_confirmation_required')),
+            'validation_issue':draft.get('validation_issue'),'ready_to_finalize':not bool(_waiting_for_story(draft) or draft.get('validation_issue') or draft.get('new_trade_confirmation_required')),
             'direction_status':_effective_direction_status(draft),
             'raw_instruction':'Read every raw narration page before asking for facts that may already be reported. Continue get_journal_story with the same draft_id and next_raw_offset while raw_has_more.',
-            'instruction':('This revision was saved as a journal narrative; no execution records were created by staging.' if saved else ('Unfinished journal saved privately and excluded from performance. Keep this draft after pauses; finalize only on explicit request.' if draft.get('persisted') else 'Session-only preview; not saved durably because recording was declined.'))}
+            'instruction':('This revision was saved as a journal narrative; no execution records were created by staging.' if saved else ('Private draft retained outside performance. Let the member finish. Read back the absolute date and facts once. Finalize only on explicit request.' if draft.get('persisted') else 'Session-only preview; not saved durably because recording was declined.'))}
 
 
 def stage_story(db,guild,user,args):
     from gbop_voice_web.journal_discard import is_discard_request
     capability,context=_context(args,guild,user)
-    if getattr(context,'_journal_blocked_draft_id',None) and not args.get('draft_id') and args.get('new_draft') is not True:
+    source=getattr(context,'_client_text',None)
+    intent_source=source if source is not None else args.get('raw_story')
+    if intent_source is not None and (not isinstance(intent_source,str) or len(intent_source)>16000):
+        raise ValueError('Use a bounded faithful narration passage.')
+    fresh = fresh_narration(intent_source)
+    if getattr(context,'_journal_blocked_draft_id',None) and not args.get('draft_id') and args.get('new_draft') is not True and not fresh:
         raise ValueError('The previous draft is no longer active. Select another draft, explicitly restore it, or ask to start a new draft.')
     if is_discard_request(getattr(context,'_client_text',None) or args.get('raw_story'), context):
         raise ValueError('Use prepare_journal_discard for draft removal, or restore_journal_story for restoration. Do not record this command as narration.')
     try:
-        patch=_patch(args.get('story_json'))
+        from gbop_voice_web.journal_reported_facts import guard_adverse_move
+        proposed=args.get('story_json')
+        if isinstance(proposed,str):
+            proposed=json.loads(proposed)
+        patch=_patch(guard_adverse_move(proposed,intent_source))
     except (ValueError,TypeError,KeyError) as exc:
         # A bad extraction must not lose the narration it came from. Save the
         # raw passage with no structured guesses, then report the parse issue.
@@ -602,18 +688,22 @@ def stage_story(db,guild,user,args):
     from gbop_voice_web.journal_coach import init_coach
     init_coach(db)
     with journal_transaction(db,args,guild,user,serialize=True) as conn:
-        first_draft = not getattr(context,'_journal_story',None) and not journal_drafts.read(conn,guild,user)
-        draft=None if args.get('new_draft') is True else _load_owned(conn,context,args,guild,user)
+        start = _start_story(context, args, intent_source, fresh)
+        if fresh and args.get('trade_number') is not None:
+            raise ValueError('Fresh narration starts its own journal. Omit trade_number and the old draft_id.')
+        if args.get('new_draft') is True and args.get('draft_id'):
+            raise ValueError('Start a new draft without an old draft_id.')
+        draft=None if start else _load_owned(conn,context,args,guild,user)
+        if fresh and draft and (draft.get('trade_number') or draft.get('saved_journal_id')):
+            raise ValueError('Start the fresh story without the prior trade’s draft_id.')
         if draft and draft.get('kind') == 'journal_day':
             raise ValueError('Use stage_journal_day for this daily recap, keeping each setup under its own trade_key.')
-        if args.get('new_draft') is True or draft is None:
+        if draft is None:
             if args.get('draft_id') is not None:raise ValueError('Start a new draft without an old draft_id.')
             draft={'id':uuid4().hex,'owner':(guild,user,context.session_id),'values':{'entries':[]},'asked':[],
                    'revision':0,'trade_number':None,'new_trade':False,'save_authorized':False,'example_only':False,
                    'raw_story':[],'provenance':{},'corrections':[],'created_at':journal_drafts.stamp()}
         expected=draft.get('storage_revision')
-        source=getattr(context,'_client_text',None)
-        intent_source=source if source is not None else args.get('raw_story')
         if source is None and intent_source is not None:
             context._journal_audio_intent={'generation':context.generation,'text':intent_source}
         if _save_optout(intent_source):
@@ -631,10 +721,10 @@ def stage_story(db,guild,user,args):
                                 (draft.get('question') or {}).get('key')=='identity:trade')
         confirmed_identity=bool(answering_identity and intent_source and
                                 _new_trade_request(intent_source, answering=True))
-        if (args.get('new_trade') is True or confirmed_identity) and not draft['new_trade']:
+        if (fresh or args.get('new_trade') is True or confirmed_identity) and not draft['new_trade']:
             if draft.get('saved_journal_id') or draft.get('trade_number'):
                 raise ValueError('A selected/saved story cannot be converted to a new trade. Start a separate draft explicitly.')
-            if intent_source is not None and not _new_trade_request(intent_source, answering=bool(draft.get('new_trade_confirmation_required') or (draft.get('question') or {}).get('key')=='identity:trade')):
+            if not fresh and not _new_trade_request(intent_source or '', answering=answering_identity):
                 # Retain the narration without granting an unverified bypass.
                 # Reconciliation is a finalization concern, not a reason to
                 # lose the first voice passage or demand execution risk.
@@ -646,6 +736,10 @@ def stage_story(db,guild,user,args):
         number=args.get('trade_number')
         if number is not None:
             if type(number) is not int or number<1:raise ValueError('Use a displayed Trade #.')
+            if draft.get('new_trade') and not draft.get('trade_number') and not re.search(
+                    r'\b(?:update|correct|resume|continue|add to|same trade|existing trade|trade\s*#?\s*\d+)\b',
+                    intent_source or '', re.I):
+                raise ValueError('Keep the fresh draft separate. Select an old trade only for a requested update.')
             if draft.get('saved_journal_id') and number!=draft['trade_number']:
                 raise ValueError('A saved draft cannot be retargeted to another trade.')
             selected=resolve_journal_selector(conn,guild,user,trade_number=number)
@@ -674,8 +768,7 @@ def stage_story(db,guild,user,args):
         draft['suppressed_fields']=sorted(suppressed)
         values=deepcopy(before)
         raw_before=len(draft['raw_story'])
-        raw=source if source is not None else args.get('raw_story')
-        if raw is not None and (not isinstance(raw,str) or len(raw)>16000):raise ValueError('Use a bounded faithful narration passage.')
+        raw=intent_source
         if source is None and not raw and not draft.get('raw_story'):
             raise ValueError('Capture the member’s actual narrated passage in raw_story before asking follow-up questions.')
         if raw and not _save_optout(raw):
@@ -686,6 +779,11 @@ def stage_story(db,guild,user,args):
             inferred=infer_story_context(raw,values=values,now=datetime.fromtimestamp(context._turn_now,tz=timezone.utc) if context._turn_now else None,timezone_name=values.get('time_zone'),context={'now_is_server_clock':True,'provenance':draft['provenance'],'suppressed_fields':draft['suppressed_fields']})
             values=inferred['values']
             draft['provenance']=deepcopy(inferred['provenance'])
+        today=journal_today(raw,context._turn_now)
+        if today and not before.get('trade_date') and not values.get('time_zone') and not patch.get('time_zone') and 'trade_date' not in suppressed:
+            values['trade_date']=today
+            patch.pop('trade_date',None)
+            draft['provenance']['trade_date']={'kind':'inferred','source':'relative_date','evidence':'today','timezone':'America/New_York'}
         if (patch.get('play') is not None or 'play' in patch.get('clear_fields',[])) and not patch.get('objective') and (draft['provenance'].get('objective') or {}).get('source')=='contextual_target_default':
             values.pop('objective',None);draft['provenance'].pop('objective',None)
         for key in FIELDS-{'accounting'}:
@@ -743,14 +841,16 @@ def stage_story(db,guild,user,args):
             draft['revision']+=1
             changes={k:{'before':before.get(k),'after':values.get(k)} for k in set(before)|set(values) if before.get(k)!=values.get(k)}
             if any(change['before'] is not None for change in changes.values()):draft['corrections'].append({'recorded_at':journal_drafts.stamp(),'fields':changes})
-        if args.get('new_draft') is True and not first_draft and intent_source is not None and not draft.get('example_only') and not (_new_trade_request(intent_source) or _new_draft_request(intent_source)):
+        if (start and not fresh and intent_source is not None and not draft.get('example_only')
+                and not (_new_trade_request(intent_source) or _new_draft_request(intent_source))
+                and (getattr(context,'_journal_story',None) or journal_drafts.read(conn,guild,user))):
             # Keep the existing records untouched, but make a dropped spoken
             # identity request recoverable by the model without a generic loop.
             return {'ok':False, 'status':'new_draft_intent_required', 'persisted':False,
                     'saved':False, 'write_attempted':False,
-                    'error':'Start another journal only when the member asks for a new or separate story.',
+                    'error':'No new narration identified. Use the active draft for follow-up details.',
                     'next_tool':'stage_journal_story',
-                    'instruction':"No new draft was created and prior journals are unchanged. If the member actually asked for a new/separate journal in the current spoken request, include those exact request words in raw_story along with the narration and retry with new_draft=true, draft_id=null. Do not omit the request again, invent consent, or alter the earlier journal. Otherwise ask one identity question. Finalize only after review and an explicit save request."}
+                    'instruction':"No new draft was created and prior journals are unchanged. If the member actually asked for a new/separate journal in the current spoken request, include those exact request words in raw_story along with the narration and retry with new_draft=true, draft_id=null. Do not omit the request again, invent consent, or alter the earlier journal. Keep follow-ups on the active draft. Clarify only an explicit but ambiguous update. Finalize only on explicit request."}
         if len(draft['raw_story'])!=raw_before and values==before:draft['revision']+=1
         draft['values']=values
         if draft.get('selected_key') and 'range_target_baseline' not in draft:
@@ -840,7 +940,7 @@ def _question_was_delivered(question, text):
             continue
         if key=='identity:direction' and re.search(r'\b(?:bullish|long)\b',sentence) and re.search(r'\b(?:bearish|short)\b',sentence):
             return True
-        if key=='identity:trade' and re.search(r'\b(?:separate|new)\b',sentence) and re.search(r'\b(?:existing|updat\w*)\b',sentence):
+        if key=='identity:trade' and re.search(r'\b(?:separate|new|which)\b',sentence) and re.search(r'\b(?:existing|updat\w*)\b',sentence):
             return True
         if key=='chronology:entry' and re.search(r'\b(?:when|what time)\b.*\b(?:enter|entered|entry|get in|got in)\b',sentence):
             return True
@@ -884,17 +984,20 @@ def _saved_story_row(conn,guild,user,draft_id):
 
 
 def story_trade_candidates(conn,guild,user,values):
+    from gbop_voice_web.journal_inference import named_play
+    play = named_play(values.get('play'))
     rows=conn.execute('SELECT id,asset,direction,play,status FROM theses WHERE guild_id=? AND user_id=? ORDER BY id',(guild,user)).fetchall()
     normal=lambda text:str(text or '').upper().replace('NASDAQ','NAS100').replace('NAS100','NAS')
     return [{'trade_number':i,'asset':r['asset'],'direction':r['direction'],'play':r['play'],'status':r['status']}
             for i,r in enumerate(rows,1) if r['status'] in ('OPEN','JOURNALED','CLOSED')
             and normal(r['asset'])==normal(values.get('asset'))
+            and (not play or named_play(r['play']) in (None,play))
             and (_direction(values.get('direction')) is None or _direction(r['direction'])==_direction(values.get('direction')))]
 
 
 def reconciliation_required(matches):
     return {'ok':False,'status':'existing_trade_selection_required','candidate_trades':matches,
-            'error':'Reconcile this story with the existing Trade # before saving. Select it with stage_journal_story if it is the same trade; ask once if ambiguous. Use new_trade only for an explicitly separate trade.'}
+            'error':'Reconcile this story with the existing Trade # before saving. Select it with stage_journal_story if it is the same trade; ask once if ambiguous. Fresh narration starts its own trade. Clarify only an ambiguous existing target.'}
 
 
 def _remember_saved(context,draft,row,number):
@@ -929,6 +1032,8 @@ def save_story(db,guild,user,args):
         draft=deepcopy(current)
         if not (_finalize_request(source) or draft.get('save_authorized')):
             raise ValueError('The narration is already saved as unfinished. Finalize only when the member explicitly asks to save, finish or finalize it.')
+        if _waiting_for_story(draft):
+            raise ValueError('The journal is ready for your story. No trade has been finalized.')
         if draft.get('validation_issue'):
             raise ValueError('The narration is safely unfinished. Clarify the conflicting reported chronology before finalizing it.')
         _patch(draft['values'])
@@ -1024,8 +1129,8 @@ def save_story(db,guild,user,args):
 from gbop_voice_web.journal_accounts import ACCOUNTING_SCHEMA
 
 STORY_TOOLS=[
-    schema('stage_journal_story','FIRST capture/correct single-entry or multi-entry narration as a durable editable journal before follow-up questions. R is optional: unknown stays null, never zero. story_json keys: '+', '.join(sorted(FIELDS))+'; entries is an array with '+', '.join(sorted(ENTRY_FIELDS))+'. events is an array per entry with event_index, kind (partial_exit, runner_exit, exit, stop_adjustment), objective, status, pnl_text, quantity_text, notes, reported_time_text. Partial and runner events are not extra fills; a reported reentry gets its own entry_index. result_r is numeric overall reported R; entry risk_text and pnl_text preserve cash amounts with units. accounting is a structured object per ACCOUNT AND RISK JOURNALING instructions; it never supplies model-calculated result_r. Patch only new facts; null preserves known values. clear_fields retracts unfinished fields; result_r and entries.1.risk_r may also be cleared on saved/selected narratives without deleting records. new_trade=true only for an explicitly separate trade; new_draft starts a separate story. Select existing displayed trade_number after reading current state.',
-           {'draft_id':STR,'raw_story':{**STR,'description':"Faithful current spoken narration INCLUDING the member's actual request to start a new/separate journal. Do not reduce it to trade facts and drop the request. Never invent consent. On new_draft_intent_required, repair only omitted words actually spoken; otherwise ask once."},'story_json':{'type':'string','description':'JSON object containing journal fields, not a tool-argument wrapper. Top-level keys: '+', '.join(sorted(FIELDS | {'entries','clear_fields'}))+'. Use {} for an identity-only update. entries contains reported entry notes, not required broker executions. '+ACCOUNTING_SCHEMA},'trade_number':NUM,'new_draft':{'type':['boolean','null']},'new_trade':{'type':['boolean','null']}}),
+    schema('stage_journal_story','FIRST capture/correct single-entry or multi-entry narration as a durable editable journal before follow-up questions. R is optional: unknown stays null, never zero. story_json keys: '+', '.join(sorted(FIELDS))+'; entries is an array with '+', '.join(sorted(ENTRY_FIELDS))+'. events is an array per entry with event_index, kind (partial_exit, runner_exit, exit, stop_adjustment), objective, status, pnl_text, quantity_text, notes, reported_time_text. Partial and runner events are not extra fills; a reported reentry gets its own entry_index. result_r is numeric overall reported R; entry risk_text and pnl_text preserve cash amounts with units. accounting is a structured object per ACCOUNT AND RISK JOURNALING instructions; it never supplies model-calculated result_r. Patch only new facts; null preserves known values. clear_fields retracts unfinished fields; result_r and entries.1.risk_r may also be cleared on saved/selected narratives without deleting records. Fresh narration defaults to a new trade (new_draft=true, draft_id=null, trade_number=null). Patch the same draft_id for follow-ups. Only select a previous Trade # on explicit update. Entry status: open, closed, partially_closed, pending_order, cancelled_order or unknown. Missed setup is context. Adverse move≠exit/loss. Repair extraction silently. Keep today in raw_story and read the absolute NY date in one recap.',
+           {'draft_id':STR,'raw_story':{**STR,'description':"Faithful current spoken narration including the journal request and relative date. Preserve actual words, never invent consent."},'story_json':{'type':'string','description':'JSON object containing journal fields, not a tool-argument wrapper. Top-level keys: '+', '.join(sorted(FIELDS | {'entries','clear_fields'}))+'. Use {} for an identity-only update. entries contains reported entry notes, not required broker executions. '+ACCOUNTING_SCHEMA},'trade_number':NUM,'new_draft':{'type':['boolean','null']},'new_trade':{'type':['boolean','null']}}),
     schema('get_journal_story','Use view=discarded to list archived draft titles/revisions for explicit restoration. Otherwise resume the same member-owned unfinished journal after pauses/reconnects; read known facts and choose from titles when several remain. No write.',{'draft_id':STR,'raw_offset':NUM,'offset':NUM,'view':{'type':['string','null'],'enum':['unfinished','discarded',None]}}),
-    schema('save_journal_story','Explicitly FINALIZE a saved unfinished narrative only when the member asks to save/finalize/finish; for voice quote the actual current request in confirmation_text. Null for typed requests. Preserves reported multi-entry details without inventing execution/risk/P&L rows. Reconciles existing Trade # and same draft retries; does not delete records.',{'draft_id':{'type':'string'},'confirmation_text':STR}),
+    schema('save_journal_story','Explicitly FINALIZE a saved unfinished narrative only when the member asks to save/finalize/finish; for voice quote the actual current request in confirmation_text. Null for typed requests. Preserves reported multi-entry details without inventing execution/risk/P&L rows. Stall: read exact draft once, report verified Trade # or say unverified and offer resume. Never replay writes or narrate worker status.',{'draft_id':{'type':'string'},'confirmation_text':STR}),
 ]

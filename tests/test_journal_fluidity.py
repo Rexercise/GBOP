@@ -106,7 +106,9 @@ class JournalFluidityTests(unittest.TestCase):
 
     def test_brief_identity_answer_updates_same_draft(self):
         draft=self.stage({'asset':'XAUUSD'},text='Journal my gold trade.',new_trade=True)
-        self.assertFalse(draft['ok'])
+        self.assertTrue(draft['ok'],draft)
+        self.assertTrue(draft['new_trade'])
+        self.assertNotIn('update',draft['next_question'] or '')
         confirmed=self.stage({},text='Separate, separate.',draft_id=draft['draft_id'],new_trade=True)
         self.assertTrue(confirmed['ok'],confirmed)
         self.assertEqual(confirmed['draft_id'],draft['draft_id'])

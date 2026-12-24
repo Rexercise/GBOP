@@ -136,7 +136,8 @@ class JournalWriteRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return context.run('save_journal_story', {}, writer, generation=ticket)
         self.provider = queued
         await self.start(name='save_journal_story'); await self.interrupt()
-        self.assertEqual(self.outcomes()[-1]['status'], 'pending')
+        self.assertEqual(self.session._journal_write_recovery['outcome']['status'], 'pending')
+        self.assertEqual(self.outcomes(), [])  # no premature pending message
         await self.finish()
         writer.assert_not_called()
         self.assertFalse(self.session._journal_write_recovery['running'])
@@ -146,6 +147,59 @@ class JournalWriteRecoveryTests(unittest.IsolatedAsyncioTestCase):
         requested = AsyncMock(return_value={'ok': True, 'saved': True})
         result = await guarded_voice_tool(self.session, 'stage_journal_story', {}, 'next-journal', requested)
         self.assertTrue(result['ok']); requested.assert_awaited_once()
+        self.assertEqual(self.runner_calls, 1)
+
+    async def test_fast_interrupted_finalization_has_one_verified_result(self):
+        async def delayed():
+            self.runner_calls += 1
+            self.started.set()
+            await self.gate.wait()
+            return {'ok':True, 'saved':True, 'trade_number':7}
+        self.provider = delayed
+        await self.start(name='save_journal_story')
+        await self.interrupt()
+        self.assertEqual(self.outcomes(), [])
+        await self.finish()
+        self.assertEqual([r['status'] for r in self.outcomes()], ['saved'])
+        self.assertEqual(self.outcomes()[0]['trade_number'], 7)
+        self.assertEqual(self.runner_calls, 1)
+
+    async def test_interrupted_uncertain_finalize_checks_exact_receipt_without_replaying(self):
+        from gbop_voice_web.voice_runtime import journal_write_recovery_ready
+        reader = Mock(return_value={'ok':True, 'saved':True, 'trade_number':9,
+                                    'reconciliation_verified':True})
+        async def interrupted():
+            self.runner_calls += 1
+            journal_write_recovery_ready(7,101,reader)
+            self.started.set()
+            await self.gate.wait()
+            return {'ok':False, 'status':'uncertain'}
+        self.provider = interrupted
+        await self.start(name='save_journal_story')
+        await self.interrupt()
+        await self.finish()
+        if self.work.write_status:
+            await asyncio.wait_for(self.work.write_status, 3)
+        self.assertEqual([r['status'] for r in self.outcomes()], ['saved'])
+        self.assertEqual(self.outcomes()[0]['trade_number'],9)
+        self.assertEqual(self.runner_calls,1)
+        reader.assert_called_once_with()
+
+    async def test_stalled_finalization_stays_unverified_then_reports_commit_once(self):
+        from unittest.mock import patch
+        async def delayed():
+            self.runner_calls += 1
+            self.started.set()
+            await self.gate.wait()
+            return {'ok':True, 'saved':True, 'trade_number':8}
+        self.provider = delayed
+        with patch('gbop_voice_web.voice_work.FINALIZATION_GRACE_SECONDS', 0):
+            await self.start(name='save_journal_story')
+            await self.interrupt()
+            self.assertEqual([r['status'] for r in self.outcomes()], ['pending'])
+            self.assertIsNone(self.outcomes()[0]['saved'])
+        await self.finish()
+        self.assertEqual([r['status'] for r in self.outcomes()], ['pending','saved'])
         self.assertEqual(self.runner_calls, 1)
 
     async def test_pending_transitions_to_saved_after_interrupt(self):

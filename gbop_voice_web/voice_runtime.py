@@ -191,7 +191,7 @@ async def _run_journal_write(session, name, call_id, runner, identity, turn):
     entry = dict(tool=name, call_id=call_id, identity=identity, turn=turn,
                  websocket=getattr(session, 'websocket', None), started=time.monotonic(),
                  outcome=_journal_write_outcome(name, 'pending'), published=None,
-                 reconciled=False, running=True)
+                 reconciled=False, running=True, outcome_ready=asyncio.Event())
     session._journal_write_recovery = entry
 
     def publish(status, result=None):
@@ -211,6 +211,7 @@ async def _run_journal_write(session, name, call_id, runner, identity, turn):
             # recovered commit without reopening the old function or audio.
             entry['reconciled'] = False
         entry['outcome'] = outcome
+        entry['outcome_ready'].set()
         work = getattr(session, 'tool_work', None)
         if work is not None:
             work.recover_writes()
