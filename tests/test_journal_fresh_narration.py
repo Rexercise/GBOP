@@ -61,6 +61,75 @@ class NarrationTests(unittest.TestCase):
         self.assertEqual(before,[tuple(r) for r in self.conn.execute(
             'SELECT * FROM journal_story_drafts WHERE id<>? ORDER BY id',(draft['draft_id'],))])
 
+    def test_spoken_attempt_direction_survives_followups_and_save(self):
+        opening = self.stage('Journal my trade today.', {})
+        draft = self.stage('It was a bearish Young Lefty. I tried to double purge it, bullishly, '
+                           'and the pattern did not complete.',
+                           {'play':'Young Lefty','direction':'Bearish'})
+        self.assertEqual(draft['draft_id'], opening['draft_id'])
+        self.assertEqual(draft['review_before_finalize']['direction'], 'Bullish')
+        self.assertIn('bullishly', draft['provenance']['direction']['evidence'])
+        self.assertNotIn('reported_outcome', draft['story'])
+        self.assertTrue(draft['next_question'])
+        asset = self.stage('It was silver.', {'asset':'XAGUSD','direction':'Bearish'},
+                           draft_id=draft['draft_id'])
+        self.assertEqual(asset['story']['direction'], 'Bullish')
+        update = self.stage('The outcome was a loss. It was a bearish Young Lefty on day shift.',
+                            {'session':'day','reported_outcome':'loss','direction':'Bearish'},
+                            draft_id=draft['draft_id'])
+        self.assertTrue(self.saved(update)['saved'])
+        meta = json.loads(self.conn.execute('SELECT metadata FROM journal_details').fetchone()[0])
+        story = json.loads(meta['journal_story'])
+        self.assertEqual(meta['title'], 'XAGUSD · Young Lefty · long · 2040-01-10')
+        self.assertEqual(story['title'], meta['title'])
+        self.assertEqual((meta['direction'], story['direction'], story['session'],
+                          story['reported_outcome']), ('Bullish','Bullish','day','loss'))
+        self.assertEqual(self.conn.execute('SELECT direction FROM theses').fetchone()[0], 'Bullish')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM thesis_executions').fetchone()[0], 0)
+
+    def test_opposite_attempt(self):
+        first = self.stage('It was a bullish Young Lefty. I tried to double-purge it bearishly.',
+                           {'asset':'NAS100','play':'Young Lefty','direction':'Bullish'})
+        self.assertEqual(first['story']['direction'],'Bearish')
+        self.assertIn('short',first['story']['title'])
+
+    def test_no_guess_when_side_is_missing(self):
+        missing = self.stage('It was a bullish Young Lefty. I tried to double purge it.',
+                             {'asset':'NAS100','play':'Young Lefty','direction':'Bullish'})
+        self.assertNotIn('direction',missing['story'])
+        self.assertIn('position',missing['next_question'])
+
+    def test_only_actual_first_person_attempts_are_directional(self):
+        from gbop_voice_web.journal_direction import narrated_direction
+        for text in ('If I tried a bullish double purge, I would wait.',
+                     'She said I tried a bullish double purge.', 'I never tried a bearish double purge.',
+                     'I tried to double purge it bullishly or bearishly.',
+                     'Price tried to double purge it bullishly.', 'I tried to double purge it bullishly but never entered.'):
+            self.assertFalse(narrated_direction(text),text)
+        for text in ('I tried a bullish double purge.', 'I attempted the double purge bullishly.',
+                     'My setup was bearish, so I went for a bullish double purge.'):
+            self.assertEqual({d for d,_ in narrated_direction(text)}, {'Bullish'},text)
+        fragment = 'It was a bullish setup, so I tried a double purge it bearishly and it did not work.'
+        self.assertEqual({d for d,_ in narrated_direction(fragment)}, {'Bearish'})
+        both = self.stage('I went short. Then I tried a bullish double purge.', {'asset':'NAS100'})
+        self.assertNotIn('direction',both['story'])
+        self.assertIn('conflicting',both['direction_status'])
+
+    def test_day_attempt_uses_each_passage_and_keeps_side_on_followup(self):
+        passages = ['It was a bullish Young Lefty. I tried the double purge bearishly.',
+                    'It was a bearish Young Lefty. I tried a bullish double purge.']
+        self.context.begin_turn(None,now=self.clock)
+        args = {'raw_story':'Journal my trades from today. '+' '.join(passages), 'day_json':json.dumps({
+            'trades':[{'trade_key':key,'narration':passage,'story':{
+                'asset':asset,'play':'Young Lefty','direction':side}}
+                for key,passage,asset,side in zip(('one','two'),passages,('NAS100','XAGUSD'),('Bullish','Bearish'))]})}
+        out = self.context.run('stage_journal_day',args,lambda n,a:coach.coach_tool(self.db,10,20,n,a))
+        self.assertTrue(out['ok'],out)
+        self.assertEqual([t['story']['direction'] for t in out['trades']],['Bearish','Bullish'])
+        update = self.call('stage_journal_day', {'draft_id':out['draft_id'],'day_json':json.dumps({
+            'trades':[{'trade_key':'two','story':{'session':'day','direction':'Bearish'}}]})}, 'Second was day shift.')
+        self.assertEqual([t['story']['direction'] for t in update['trades']],['Bearish','Bullish'])
+
     def test_different_known_play_does_not_prompt_even_for_a_legacy_draft(self):
         prior = self.stage('I traded gold long.',{'asset':'XAUUSD','play':"11 O'Clock Bus",'direction':'Bullish'})
         self.assertTrue(self.saved(prior)['saved'])

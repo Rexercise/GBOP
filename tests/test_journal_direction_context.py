@@ -165,6 +165,8 @@ class JournalDirectionContextTests(unittest.TestCase):
         corrected = self.call('save_journal_entry', {'trade_number': 1, 'metadata_json': '{"direction":"Bearish"}'},
                               text='Correct my journal direction to bearish.')
         self.assertTrue(corrected['ok'], corrected)
+        self.assertIn('short', corrected['metadata']['title'])
+        self.assertEqual(json.loads(corrected['metadata']['journal_story'])['title'],corrected['metadata']['title'])
         fresh = MarketConversation((10, 20, 'after-edit'), auth_provider=(self.db, 10, 20))
         read = self.call('get_journal_story', {'draft_id': first['draft_id']}, text='Read my journal.', context=fresh)
         self.assertEqual(read['story']['direction'], 'Bearish')
@@ -174,6 +176,16 @@ class JournalDirectionContextTests(unittest.TestCase):
         saved = self.call('save_journal_story', {'draft_id': first['draft_id']}, text='Save my journal.', context=fresh)
         self.assertTrue(saved['ok'], saved)
         self.assertEqual(self.conn.execute('SELECT direction FROM theses').fetchone()[0], 'Bearish')
+
+    def test_canonical_correction_preserves_member_title(self):
+        first = self.stage_text('Journal my NAS trade. I went short. Title: The reversal.')
+        self.assertTrue(self.saved(first)['ok'])
+        correction = self.call('save_journal_entry', {'trade_number': 1, 'metadata_json': '{"direction":"Bullish"}'},
+                               text='Correct my journal direction to bullish.')
+        self.assertTrue(correction['ok'], correction)
+        self.assertEqual(correction['metadata']['title'], 'The reversal')
+        self.assertEqual(json.loads(correction['metadata']['journal_story'])['title'], 'The reversal')
+        self.assertEqual(self.read_draft(first['draft_id'])['values']['title'], 'The reversal')
 
     def test_two_named_setups_must_agree_and_both_be_verified(self):
         for second_direction in ('bearish', 'bullish', None):

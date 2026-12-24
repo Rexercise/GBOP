@@ -70,6 +70,8 @@ not proof of the member's short, especially for a hedge/countertrend entry. Infe
 position direction from the member's words or trustworthy chart/setup evidence
 explicitly tied to THIS trade. Young Lefty and 9ate8 can be bullish or bearish;
 their names, a downside target, or an unrelated market bias never choose direction.
+For a double purge, report the side the member attempted. Keep the original
+setup as context. An attempted reversal alone confirms no fill or outcome.
 Use the member's earlier words and current owned draft before asking. If the
 member identifies a reviewed setup, check its verified asset/date/range evidence
 with the existing market tools, then restage the SAME draft before a direction
@@ -819,7 +821,12 @@ def stage_story(db,guild,user,args):
         if raw and not _save_optout(raw):
             from gbop_voice_web.journal_direction import resolve_direction
             resolve_direction(draft,before,values,raw,context,direction_provenance)
-            normalized=infer_story_context(raw,values=values,now=datetime.fromtimestamp(context._turn_now,tz=timezone.utc) if context._turn_now else None,timezone_name=values.get('time_zone'),context={'now_is_server_clock':True,'provenance':draft['provenance'],'suppressed_fields':draft['suppressed_fields']})
+            # The generic inference pass knows fewer position phrases. Do not
+            # let it choose one of two conflicting sides while rebuilding a title.
+            skip = set(draft['suppressed_fields'])
+            if draft.get('direction_status') == 'conflicting_member_evidence':
+                skip.add('direction')
+            normalized=infer_story_context(raw,values=values,now=datetime.fromtimestamp(context._turn_now,tz=timezone.utc) if context._turn_now else None,timezone_name=values.get('time_zone'),context={'now_is_server_clock':True,'provenance':draft['provenance'],'suppressed_fields':skip})
             values=normalized['values']
             draft['provenance']=normalized['provenance']
         from gbop_voice_web.journal_reported_facts import retain_reported_facts
