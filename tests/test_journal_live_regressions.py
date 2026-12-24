@@ -29,35 +29,30 @@ class LiveJournalRegressions(unittest.TestCase):
     action = storage.JournalLifecyclePersistenceTests.action
     reopen = storage.JournalLifecyclePersistenceTests.reopen
 
-    def test_voice_new_trade_gate_retains_narration_then_finalizes_same_draft_without_r(self):
+    def test_voice_new_trade_defaults_to_fresh_then_finalizes_same_draft_without_r(self):
         self.context.begin_turn(None)
         runner = lambda n, a: coach.coach_tool(self.db, 10, 20, n, a)
         first = self.context.run('stage_journal_story', {
             'new_draft': True, 'new_trade': True,
             'raw_story': 'I caught a bullish 9ate8 on gold.', 'story_json': '{}'}, runner)
-        self.assertFalse(first['ok'])  # An unverified bypass is still rejected.
+        self.assertTrue(first['ok'],first)
         self.assertTrue(first.get('persisted'), first)
         draft_id = first['draft_id']
-        self.assertFalse(self.stored(first)['new_trade'])
+        self.assertTrue(self.stored(first)['new_trade'])
         self.assertEqual((self.count('journals'), self.count('theses')), (0, 0))
         self.reopen()
         self.context.begin_turn(None)
         resumed = self.context.run('get_journal_story', {'draft_id':draft_id}, runner)
-        self.assertFalse(resumed['ready_to_finalize'])
-        blocked = self.context.run('save_journal_story', {'draft_id':draft_id,
-            'confirmation_text':'Save this journal.'}, runner)
-        self.assertEqual(blocked['status'], 'new_trade_intent_required', blocked)
+        self.assertTrue(resumed['ready_to_finalize'])
         self.assertEqual((self.count('journals'), self.count('theses')), (0, 0))
-        second = self.context.run('stage_journal_story', {
-            'draft_id': draft_id, 'new_trade': True, 'story_json': '{}',
-            'raw_story': 'Yes, this is a separate new trade. Save this journal.'}, runner)
-        self.assertTrue(second['ok'], second)
-        saved = self.save(second)
+        saved = self.context.run('save_journal_story', {'draft_id':draft_id,
+            'confirmation_text':'Save this journal.'}, runner)
+        self.assertTrue(saved['ok'],saved)
         self.assertEqual(saved['draft_id'], draft_id)
         self.assertEqual((self.count('journals'), self.count('theses'),
                           self.count('journal_story_drafts'), self.count('thesis_executions')), (1, 1, 1, 0))
         self.assertIsNone(self.conn.execute('SELECT result_r FROM journals').fetchone()[0])
-        self.assertIn('I caught a bullish', self.stored(second)['raw_story'][0]['text'])
+        self.assertIn('I caught a bullish', self.stored(first)['raw_story'][0]['text'])
         other = self.action('get_journal_story', {'draft_id': draft_id}, 'Read my journal.',
                             user=30, context=self.fresh(user=30))
         self.assertFalse(other['ok'])

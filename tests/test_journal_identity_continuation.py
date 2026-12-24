@@ -28,7 +28,7 @@ class IdentityContinuationTests(unittest.TestCase):
             self.assertFalse(_finalize_request(text),text)
 
     def test_pending_identity_answer_does_not_require_model_flag(self):
-        first=self.stage('Journal my trade.',new_trade=True)
+        first=self.stage('Add this detail to the existing trade.',new_trade=True)
         self.assertEqual(first['status'],'new_trade_intent_required')
         confirmed=self.stage('Separate, separate.',draft_id=first['draft_id'])
         self.assertTrue(confirmed['ok'],confirmed)
@@ -59,7 +59,7 @@ class IdentityContinuationTests(unittest.TestCase):
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM thesis_executions').fetchone()[0],0)
 
     def test_no_new_identity_from_negation_or_unprompted_bare_assent(self):
-        first=self.stage('Journal my trade.',new_trade=True)
+        first=self.stage('Add this detail to the existing trade.',new_trade=True)
         denied=self.stage('Not a new trade.',draft_id=first['draft_id'])
         self.assertFalse(denied['ready_to_finalize'])
         with self.db() as conn:

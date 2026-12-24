@@ -25,7 +25,9 @@ When the member journals their day or several setups, use stage_journal_day FIRS
 instead of squeezing them into stage_journal_story. One trade_key per setup and
 stable entry_index per entry; keep both when they return to 'the morning one'.
 Read get_journal_day to resume by date. Other unfinished single-trade drafts do
-not block capturing this day. Use existing Trade numbers only after owned lookup.
+not block capturing this day. Give each freshly narrated trade its own key without
+asking new versus old. Update prior trades only on an explicit request after owned lookup.
+Keep missed setups in context. Adverse movement alone leaves exit and outcome unknown.
 Resolve 'today' using the current New York market date, never an older draft's
 date. With an active recap, new facts update it unless a different day is named.
 Keep the entire current passage in raw_story; each setup's narration is its exact
@@ -71,11 +73,11 @@ automatic journal or alert. Do not offer alerts that are not actually available.
 """
 
 DAY_TOOLS = [
-    schema('stage_journal_day', 'Capture/correct one daily narration before questions. day_json: trade_date (YYYY-MM-DD), reflection (member wording), trades array. Each trade: stable trade_key, story (same fields as stage_journal_story), narration (exact excerpt of raw_story), optional range_reference (member named range), trade_number (verified existing journal) or separate_trade (explicit new trade). Entries retain stable entry_index. Optional photo_sources per setup: [{photo_id, entry_index (page section, not fill), transcription}]. Uploaded owned images only; supported visible facts in story, uncertain text marked unclear. Null preserves; story.clear_fields retracts mistaken facts. No fabricated fill times. Other drafts do not block this recap.',
+    schema('stage_journal_day', 'Capture/correct one daily narration before questions. day_json: trade_date (YYYY-MM-DD), reflection (member wording), trades array. Each trade: stable trade_key, story (same fields as stage_journal_story), narration (exact excerpt of raw_story), optional range_reference (member named range), trade_number (verified existing journal) or separate_trade (fresh narrative). Entries retain stable entry_index. Optional photo_sources per setup: [{photo_id, entry_index (page section, not fill), transcription}]. Uploaded owned images only; supported visible facts in story, uncertain text marked unclear. Null preserves; story.clear_fields retracts mistaken facts. No fabricated fill times. Fresh trades get new keys without an identity question. Revisit old only on request. Missed setup is context. Adverse move≠exit/loss. Read the NY date in one recap. Repair extraction silently.',
            {'draft_id':STR, 'raw_story':STR, 'day_json':{'type':'string','description':'Each trade.story may include '+ACCOUNTING_SCHEMA}}),
     schema('get_journal_day', 'Read this member’s daily recap, its separate setups, filled/open/closed counts and verified save status. Resume by trade_date without asking about unrelated drafts. raw_offset pages the full original narration.',
            {'draft_id':STR, 'trade_date':STR, 'raw_offset':NUM}),
-    schema('save_journal_day', 'Finalize the reviewed daily recap and its setup journals in one atomic save on the member’s explicit request. Keeps open positions/objectives unchanged and deduplicates retries. confirmation_text quotes the actual voice request; null for typed requests. Never finalize a mock.',
+    schema('save_journal_day', 'Finalize the reviewed daily recap and its setup journals in one atomic save on the member’s explicit request. Keeps open positions/objectives unchanged and deduplicates retries. confirmation_text quotes the actual voice request; null for typed requests. Never finalize a mock. On a stall read exact draft once. Report verified receipts or offer resume without retries or worker talk.',
            {'draft_id':{'type':'string'}, 'confirmation_text':STR}),
 ]
 
@@ -161,7 +163,7 @@ def public(day, raw_offset=0):
                 status='saved' if saved else 'draft', trade_date=day['values'].get('trade_date'),
                 reflection=day.get('day_reflection'), trades=trades, counts=counts,
                 **_raw_page(day, raw_offset),
-                instruction='One daily recap, separate trade journals. Read back the corrected story briefly; '
+                instruction='Read back the absolute trade date and corrected story once before finalizing. Keep missed setups in context. '
                 'objective pending is not an unfilled order. Save this reviewed recap once on explicit request. '
                 'No exact fill time, risk, P/L or emotion may be inferred. Original narration is retained underneath.')
 
@@ -229,7 +231,7 @@ def _range(context, trade, reference):
     trade.update(range_reference=reference,journal_range=state)
 
 
-def _decode_change(args):
+def _decode_change(args, raw):
     change=json.loads(args['day_json'])
     if (not isinstance(change,dict) or set(change)-{'trade_date','reflection','trades'}
             or len(json.dumps(change))>48000):
@@ -239,15 +241,25 @@ def _decode_change(args):
     if not isinstance(updates,list) or len(updates)>12:
         raise ValueError('Use at most twelve setups in one daily recap.')
     from gbop_voice_web.journal_story import _patch
+    from gbop_voice_web.journal_reported_facts import guard_adverse_move
     for item in updates:
         if not isinstance(item,dict):raise ValueError('Each setup must be an object.')
+        excerpt = item.get('narration')
+        passage = excerpt or (raw if len(updates)==1 else None)
+        if isinstance(passage,str) and isinstance(raw,str) and passage in raw:
+            item['story'] = guard_adverse_move(item.get('story',{}), passage)
         _patch(item.get('story',{}))
     return change
 
 
 def stage_day(db,guild,user,args):
+    from gbop_voice_web.journal_story import _context
+    _, context = _context(args, guild, user)
+    raw = getattr(context, '_client_text', None)
+    if raw is None:
+        raw = args.get('raw_story')
     try:
-        _decode_change(args)
+        change = _decode_change(args, raw)
     except (ValueError,TypeError,KeyError) as exc:
         # Retain a faithful passage even if structured extraction is malformed.
         # Storage/authentication failures themselves must never be retried here.
@@ -256,28 +268,25 @@ def stage_day(db,guild,user,args):
             proposed=json.loads(args['day_json']).get('trade_date')
             if proposed:date.fromisoformat(proposed);fallback['trade_date']=proposed
         except (ValueError,TypeError,AttributeError,KeyError):pass
-        result=_stage_day(db,guild,user,{**args,'day_json':json.dumps(fallback),'_extraction_error':str(exc)})
+        result=_stage_day(db,guild,user,{**args,'_extraction_error':str(exc)},fallback,raw)
         return {**result,'ok':False,'status':'narration_retained_needs_correction',
                 'error':str(exc),'instruction':'The original passage is retained; correct its structured extraction before reading back or saving the day.'}
-    return _stage_day(db,guild,user,args)
+    return _stage_day(db,guild,user,args,change,raw)
 
 
-def _stage_day(db, guild, user, args):
-    from gbop_voice_web.journal_story import _context, _save_optout, _journaling_request
+def _stage_day(db, guild, user, args, change, raw):
+    from gbop_voice_web.journal_story import _context, _save_optout, _journaling_request, journal_today, fresh_narration
     from gbop_voice_web.journal_coach import init_coach
     capability, context = _context(args, guild, user)
     if getattr(context,'_journal_blocked_draft_id',None) and not args.get('draft_id'):
         raise ValueError('The previous draft is no longer active. Read or explicitly restore it before continuing.')
-    change = _decode_change(args)
     updates = change.get('trades', [])
-    if not isinstance(updates, list) or len(updates) > 12:
-        raise ValueError('Use at most twelve setups in one daily recap.')
-    raw = getattr(context, '_client_text', None)
-    if raw is None:
-        raw = args.get('raw_story')
     if not isinstance(raw, str) or not raw.strip() or len(raw) > 16000:
         raise ValueError('Preserve the member’s actual journaling passage before organizing the day.')
     from gbop_voice_web.journal_discard import is_discard_request
+    today = journal_today(raw, context._turn_now)
+    if today and not args.get('draft_id'):
+        change['trade_date'] = today
     if is_discard_request(raw,context):
         raise ValueError('Use the confirmed draft-discard flow; do not record that command as narration.')
     init_coach(db)
@@ -323,6 +332,19 @@ def _stage_day(db, guild, user, args):
                 raise ValueError('A trade’s narration must be an exact excerpt of the member’s passage.')
             trade = day['day_trades'].setdefault(key, dict(values={'entries': []}, revision=0, passages=[], corrections=[]))
             old_trade=deepcopy(trade)
+            passage = excerpt or (raw if len(updates) == 1 else '')
+            if fresh_narration(passage) and fresh_narration(raw):
+                repeated = any(p['text'] == raw for p in day['raw_story'])
+                if (item.get('trade_number') is not None or
+                        (trade.get('revision') and not repeated and
+                         (trade.get('trade_number') or not args.get('draft_id') or item.get('separate_trade')))):
+                    raise ValueError('Keep the prior setup unchanged. Use a new trade_key without trade_number for this narration.')
+                if not trade.get('revision'):
+                    trade['new_trade'] = True
+                    from gbop_voice_web.journal_direction import narrated_direction
+                    directions = {d for d, _ in narrated_direction(passage)}
+                    if len(directions) == 1:
+                        item['story']['direction'] = directions.pop()
             if item.get('photo_sources') is not None:
                 from gbop_voice_web.journal_media import merge_sources
                 trade['photo_sources'] = merge_sources(conn, guild, user, trade.get('photo_sources'), item['photo_sources'])
@@ -390,7 +412,7 @@ def _stage_day(db, guild, user, args):
                     trade['accounting_issue']=str(exc)
             if item.get('separate_trade') is True:
                 from gbop_voice_web.journal_story import _new_trade_request
-                if not _new_trade_request(raw):
+                if not trade.get('new_trade') and not _new_trade_request(raw):
                     raise ValueError('Only an explicit separate-trade statement may bypass a matching saved trade.')
                 trade['new_trade'] = True
             clears=item.get('story',{}).get('clear_fields',[])

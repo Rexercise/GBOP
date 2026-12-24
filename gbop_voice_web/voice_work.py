@@ -7,12 +7,13 @@ from uuid import uuid4
 
 from gbop_voice_web.voice_runtime import (RECOVERY_NAMES, READ_ONLY_RECOVERY_NAMES, recovery_options,
     delivery_identity, delivery_receipt_fingerprint, JOURNAL_WRITE_NAMES, JOURNAL_WRITE_TERMINAL,
-    journal_write_needs_reconciliation)
+    journal_write_needs_reconciliation, _reconcile_journal_write)
 
 
 READ_STATUS_SECONDS = 300
 MAX_READ_STATUS_CALLS = 64
 WRITE_STATUS_SECONDS = 900
+FINALIZATION_GRACE_SECONDS = 1.5
 
 
 async def create_response(session, options, *, origin='tool_continuation'):
@@ -247,6 +248,21 @@ class VoiceToolWork:
             authorize = getattr(self.session, 'authorize_tool', None)
             if authorize is None:
                 return
+            # Briefly coalesce a fast finalization with its receipt. This task
+            # is cancellable and never blocks speech or restarts the writer.
+            if entry['tool'] in ('save_journal_story', 'save_journal_day'):
+                if entry['outcome']['status'] == 'pending' and entry.get('outcome_ready'):
+                    try:
+                        await asyncio.wait_for(entry['outcome_ready'].wait(), FINALIZATION_GRACE_SECONDS)
+                    except asyncio.TimeoutError:
+                        pass
+                if not self._write_status_current(entry, scope):
+                    return
+                if entry['outcome']['status'] == 'uncertain':
+                    if await authorize() or not self._write_status_current(entry, scope):
+                        return
+                    if await _reconcile_journal_write(self.session, entry):
+                        return
             # Pending can become saved while auth or transport is awaited. Drain
             # the newest snapshot in this task so that change cannot be lost.
             while self._write_status_current(entry, scope):
@@ -261,9 +277,10 @@ class VoiceToolWork:
                         'Saved means the database transaction committed: report the actual Trade # '
                         'and replace any earlier waiting claim. If discarded=true or draft_status=discarded, say the draft was discarded and can be restored; never resume it. If restored=true, say the unfinished draft was restored, not finalized. Otherwise if draft_status is unfinished, say the '
                         'unfinished journal was saved; do not claim it is finalized or invent a Trade #. '
-                        'Pending means its worker has not '
-                        'finished; it does not promise a reply. Uncertain means a save may have '
-                        'happened and no outcome is verified. Never repeat open/add/save '
+                        'Pending or uncertain means final status is unverified. Never call it failed. '
+                        'For journal finalization check the exact draft once, give one verified result '
+                        'or offer to resume the retained draft. No internal steps, polling requests or '
+                        'promises of later delivery. Never repeat open/add/save '
                         'automatically. A distinct new user request is required for a new write '
                         'after reconciliation. This does not assert that optional risk checks '
                         'finished or that a journal contains every requested detail. Outcome JSON: '

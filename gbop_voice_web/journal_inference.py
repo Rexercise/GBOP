@@ -38,6 +38,14 @@ _TIME = (r'(?:around\s+|about\s+|approximately\s+|roughly\s+|just\s+(?:before|af
          r'next\s+day|the\s+following\s+day|after\s+midnight))?')
 
 
+def named_play(value):
+    """Only exclude a candidate when both setup names are unambiguous."""
+    text = str(value or '')
+    if re.fullmatch(r"(?:11|eleven)\s*o['’]?\s*clock\s*bus", text, re.I):
+        return "11 O'Clock Bus"
+    return next((name for name, pattern in _PLAYS.items() if re.fullmatch(pattern, text, re.I)), None)
+
+
 def _clause(text, start, end):
     # A different sentence's hypothetical or denial must not cancel a clearly
     # stated actual entry, but ambiguity within the same clause stays unknown.
