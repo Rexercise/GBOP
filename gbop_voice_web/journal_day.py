@@ -14,6 +14,7 @@ from uuid import uuid4, uuid5, NAMESPACE_URL
 from gbop_voice_web import journal_drafts
 from gbop_voice_web.journal_accounting import closeout as account_closeout
 from gbop_voice_web.journal_context import journal_transaction
+from gbop_voice_web.journal_direction import narrated_direction, purge_attempts
 from gbop_voice_web.trade_photos import schema, STR, NUM
 
 from gbop_voice_web.journal_accounts import ACCOUNTING_SCHEMA
@@ -341,10 +342,24 @@ def _stage_day(db, guild, user, args, change, raw):
                     raise ValueError('Keep the prior setup unchanged. Use a new trade_key without trade_number for this narration.')
                 if not trade.get('revision'):
                     trade['new_trade'] = True
-                    from gbop_voice_web.journal_direction import narrated_direction
-                    directions = {d for d, _ in narrated_direction(passage)}
+            # Only this trade's own excerpt can distinguish a reversal from
+            # the underlying setup. An unrelated follow-up cannot flip it.
+            attempt = bool(purge_attempts(passage))
+            prior_attempt = trade.get('purge_attempt', False)
+            if (attempt or prior_attempt or (trade.get('new_trade') and not trade.get('revision'))) and not (
+                    trade.get('trade_number') or item.get('trade_number')):
+                patch = item.setdefault('story', {})
+                directions = {d for d, _ in narrated_direction(passage, prior_attempt=prior_attempt,
+                                                                answering=prior_attempt)}
+                if 'direction' in patch.get('clear_fields', []):
+                    trade.pop('purge_attempt', None)
+                else:
                     if len(directions) == 1:
-                        item['story']['direction'] = directions.pop()
+                        patch['direction'] = directions.pop()
+                    elif attempt or prior_attempt:
+                        patch.pop('direction', None)
+                    if attempt:
+                        trade['purge_attempt'] = True
             if item.get('photo_sources') is not None:
                 from gbop_voice_web.journal_media import merge_sources
                 trade['photo_sources'] = merge_sources(conn, guild, user, trade.get('photo_sources'), item['photo_sources'])

@@ -8,7 +8,35 @@ def direction(value):
             'bullish': 'Bullish', 'long': 'Bullish', 'buy': 'Bullish'}.get(str(value or '').casefold())
 
 
-def narrated_direction(text, *, answering=False):
+_PURGE_ATTEMPT = re.compile(
+    r"\b(?:I|we)\s+(?:tried|attempted|went\s+for|took|traded)\s+"
+    r"(?:to\s+)?(?:trade\s+)?(?:(?:a|the|that)\s+)?"
+    r"(?:(bullish|bearish|long|short)\s+)?double[ -]+purge\b"
+    r"(?:\s+it)?(?:,?\s+(bullish|bearish)ly\b)?", re.I)
+_NO_ENTRY = re.compile(
+    r"\b(?:(?:did not|didn't|never)\s+(?:enter(?:ed)?|trade|take|open|get in|fill)|"
+    r"(?:stayed|remained|was|am|were|are)\s+flat)\b", re.I)
+
+
+def purge_attempts(text):
+    """Keep the attempted side separate from the setup. A side is not a fill."""
+    from gbop_voice_web.journal_inference import _NON_ACTUAL
+    source = (text or '').replace('’', "'")
+    if _NO_ENTRY.search(source):
+        return []
+    attempts = []
+    for match in _PURGE_ATTEMPT.finditer(source):
+        lead = re.split(r'[.;!?\n]|\bbut\b', source[:match.start()], flags=re.I)[-1]
+        # A subsequent failed purge does not negate the earlier attempt.
+        if _NON_ACTUAL.search(lead) or re.search(r'\b(?:said|says|maybe|unless|uncertain)\b', lead, re.I):
+            continue
+        if re.match(r'\s*(?:\?|\b(?:or|if|unless)\b)', source[match.end():], re.I):
+            continue
+        attempts.append(match)
+    return attempts
+
+
+def narrated_direction(text, *, answering=False, prior_attempt=False):
     """Explicit position/setup wording in the current journal passage only."""
     from gbop_voice_web.journal_inference import _position_direction, _NON_ACTUAL, _clause
     source = (text or '').replace('’', "'")
@@ -22,7 +50,7 @@ def narrated_direction(text, *, answering=False):
         found.append((direction(confirmation[1]), confirmation[0].strip()))
     if found and re.search(r'\b(?:hedg\w*|counter[ -]?trend)\b', source, re.I):
         return found  # The member's explicit position outranks the setup bias.
-    if re.search(r"\b(?:stayed|remained|was|am|were|are)\s+flat\b|\b(?:did not|didn't|never)\s+(?:enter|trade|take|open)\b",source,re.I) and not found:
+    if _NO_ENTRY.search(source) and not found:
         return []
     token = r'(bullish|bearish|long|short)'
     subject = r'(?:(?:my|our|this|that|the)\s+(?:trade|position|entry|setup|play)|it)'
@@ -34,14 +62,26 @@ def narrated_direction(text, *, answering=False):
         r'\bmy\s+' + token + r'\s+(?:trade|position|entry|setup|play)\b',
         r'\b(?:correct|change|set|update)\b[^.;!?\n]{0,60}\bdirection\s+to\s+' + token + r'\b',
     )
+    attempts = purge_attempts(source)
+    for attempt in attempts:
+        for side in attempt.groups():
+            if side:
+                found.append((direction(side), attempt[0]))
     # A missed setup may point the other way. Scope the adverb to the attempt.
     for match in re.finditer(r"\b(?:I|we) (?:went for|took|traded) [^,.;!?\n]{1,75}?\b(bullish|bearish)ly\b", source, re.I):
+        if _PURGE_ATTEMPT.match(match[0]):
+            continue
         clause = _clause(source, match.start(), match.end())
         lead = clause.split(match[0],1)[0]
         if not _NON_ACTUAL.search(lead + match[0]) and not re.search(r'\b(?:or|maybe|missed|said)\b', match[0], re.I):
             found.append((direction(match[1]), match[0]))
     for pattern in patterns:
         for match in re.finditer(pattern, source, re.I):
+            if (attempts or prior_attempt) and (
+                    re.search(r'\b(?:setup|play)\b', match[0], re.I)
+                    or (match[0].lower().startswith('it ') and re.match(
+                        r'\s+(?:young\s+lefty|9ate8|setup|play|signal|pattern)\b', source[match.end():], re.I))):
+                continue
             clause = _clause(source, match.start(), match.end())
             # A subsequent correction about the setup is a different claim,
             # not a negation of the member's stated position direction.
@@ -134,7 +174,8 @@ def resolve_direction(draft, before, values, raw, context, previous_provenance):
     """Apply member wording after model extraction; retain corrections durably."""
     question = (draft.get('question') or {}).get('key', '')
     answering = question == 'identity:direction' or 'identity:direction' in draft.get('asked', [])
-    reports = narrated_direction(raw, answering=answering)
+    previous_attempt = bool(_PURGE_ATTEMPT.match(str(previous_provenance.get('evidence') or '')))
+    reports = narrated_direction(raw, answering=answering, prior_attempt=previous_attempt)
     choices = {value for value, _ in reports}
     ambiguous_words = re.search(r'\b(?:bullish\s+or\s+bearish|bearish\s+or\s+bullish|long\s+or\s+short|short\s+or\s+long)\b', raw or '', re.I)
     if len(choices) > 1 or ambiguous_words:
@@ -165,6 +206,12 @@ def resolve_direction(draft, before, values, raw, context, previous_provenance):
         draft['provenance']['direction'] = deepcopy(previous_provenance)
         if not draft.get('direction_status','').startswith('conflicting'):
             draft['direction_status'] = 'member_reported'
+        return
+    if purge_attempts(raw) and not before.get('direction'):
+        # An unspecified attempt cannot inherit the setup's direction.
+        values.pop('direction', None)
+        draft['provenance'].pop('direction', None)
+        draft['direction_status'] = 'missing'
         return
     setup = linked_setup(context, raw, values, draft)
     if setup:
@@ -223,7 +270,10 @@ def sync_saved_direction(conn, guild, user, journal_id, previous, metadata, desc
     provenance['direction'] = proof
     story['direction'] = value
     if (provenance.get('title') or {}).get('source') == 'derived_title':
+        generated = story.get('title')
         story['title'] = infer_story_context(None, values=story, context={'provenance': provenance})['values']['title']
+        if metadata.get('title') == generated:
+            metadata['title'] = story['title']
     rows = journal_drafts.read(conn, guild, user, story['draft_id'])
     if rows:
         draft = rows[0]
