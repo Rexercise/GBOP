@@ -19,6 +19,7 @@ from gbop_voice_web.news_recall import (
 from gbop_voice_web.journal_recall import history as recall_journal_history, send_history as send_journal_history, JOURNAL_RECALL_TOOLS, JOURNAL_RECALL_PROMPT, RECALL_SELECTORS
 from gbop_voice_web.delivery_receipts import DELIVERY_TOOLS, DELIVERY_PROMPT, delivery_status
 from gbop_voice_web.midpoint_preferences import TOOLS as MIDPOINT_TOOLS, MIDPOINT_PROMPT, LIVE_MIDPOINT_PROMPT
+from gbop_voice_web.glasses_support import GLASSES_TOOL, get_glasses_help
 from gbop_voice_web.market_data import MARKET_TOOLS, MARKET_NAMES, MARKET_PROMPT, LIVE_MARKET_PROMPT, market_clock, market_tool, init_market
 from gbop_voice_web.market_routes import market_router
 from db_compat import db
@@ -1048,6 +1049,7 @@ TOOLS.extend(JOURNAL_RECALL_TOOLS)
 TOOLS.extend(DELIVERY_TOOLS)
 TOOLS.extend(MIDPOINT_TOOLS)
 TOOLS.extend(NEWS_TOOLS)
+TOOLS.append(GLASSES_TOOL)
 for _recall_tool in TOOLS:
     if _recall_tool.get('name') == 'get_journal_history':
         _recall_tool['description'] = 'List every owned trade/journal number with view=index, no identifiers needed; follow has_more/next_offset. Linked Trade # journals and standalone Legacy journals are distinct. view=detail reads executions, notes, feelings, SELF grade and photo notes. Ordinary last trade/journal returns newest substantive recorded information with linked context, including unfinished drafts, directly. Use date_basis=trade only for explicit actual chronology. Follow context_text pages; never send a DM for a question.'
@@ -1065,6 +1067,8 @@ def run_tool(user_id: int, name: str, args: dict, confirmation_token=None):
     denial = member_access_error(db, GTOP_GUILD_ID, user_id, OWNER_USER_ID)
     if denial:
         return {"ok": False, "error": denial}
+    if name == 'get_glasses_help':
+        return get_glasses_help(args)
     if name == 'get_economic_news':
         return economic_news_tool(user_id, OWNER_USER_ID, args)
     if name in ('get_midpoint_preference', 'save_midpoint_preference'):
@@ -1175,6 +1179,7 @@ BACKEND_PROMPT += (
     + "\n\n" + JOURNAL_RECALL_PROMPT
     + "\n\n" + DELIVERY_PROMPT
     + "\n\n" + MIDPOINT_PROMPT
+    + "\n\nFor GTOP Glasses indicator support, use get_glasses_help. Give the relevant step for the verified revision only."
 )
 
 
@@ -1315,6 +1320,9 @@ Speak like a natural, fast voice assistant: concise, conversational, interruptib
 and calm. Usually answer in 1-3 short sentences. Do not read markdown, headings,
 tables, or long lists aloud. Preserve GTOP terminology such as 9ate8, Model 1,
 CSD, CRT, Turtle Soup, Super Soup, Blessed Thief, GCT, CBDR, SMT, and 88.7.
+
+For GTOP Glasses indicator setup, display or TradingView alert help, delegate to the backend.
+Give one relevant step at a time. Never claim to see or change a member's TradingView chart.
 
 For photo searches or requests to send trade pictures by DM, delegate to the backend.\nYou may answer ordinary conversation and general GTOP concepts directly.
 Questions about whether a journal or photo request finished, including after an

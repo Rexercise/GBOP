@@ -2,6 +2,7 @@ from gbop_voice_web.market_watch import WATCH_TOOLS, WATCH_NAMES, WATCH_PROMPT, 
 from gbop_voice_web.journal_recall import history as recall_journal_history, send_history as send_journal_history, JOURNAL_RECALL_TOOLS, JOURNAL_RECALL_PROMPT, RECALL_SELECTORS
 from gbop_voice_web.delivery_receipts import DELIVERY_TOOLS, DELIVERY_PROMPT, delivery_status
 from gbop_voice_web.midpoint_preferences import TOOLS as MIDPOINT_TOOLS, MIDPOINT_PROMPT
+from gbop_voice_web.glasses_support import GLASSES_TOOL, get_glasses_help
 import os
 import logging
 from array import array
@@ -6389,6 +6390,7 @@ GBOP_AI_TOOLS.extend(JOURNAL_RECALL_TOOLS)
 GBOP_AI_TOOLS.extend(DELIVERY_TOOLS)
 GBOP_AI_TOOLS.extend(MIDPOINT_TOOLS)
 GBOP_AI_TOOLS.extend(NEWS_TOOLS)
+GBOP_AI_TOOLS.append(GLASSES_TOOL)
 for _recall_tool in GBOP_AI_TOOLS:
     if _recall_tool.get('name') == 'get_journal_history':
         _recall_tool['description'] = 'List every owned trade/journal number with view=index, no identifiers needed; follow has_more/next_offset. Linked Trade # journals and standalone Legacy journals are distinct. view=detail reads executions, notes, feelings, SELF grade and photo notes. Ordinary last trade/journal returns newest substantive recorded information with linked context, including unfinished drafts, directly. Use date_basis=trade only for explicit actual chronology. Follow context_text pages; never send a DM for a question.'
@@ -6408,6 +6410,7 @@ GTOP_AI_PROMPT += (
     + "\n\n" + JOURNAL_RECALL_PROMPT
     + "\n\n" + DELIVERY_PROMPT
     + "\n\n" + MIDPOINT_PROMPT
+    + "\n\nFor GTOP Glasses indicator support, use get_glasses_help. Give the relevant step for the verified revision only."
 )
 
 
@@ -6415,6 +6418,8 @@ def ai_execute_tool(user_id: int, name: str, args: dict):
     denial = member_access_error(db, GTOP_GUILD_ID, user_id, GTOP_OWNER_USER_ID)
     if denial:
         return {"ok": False, "error": denial}
+    if name == 'get_glasses_help':
+        return get_glasses_help(args)
     if name == 'get_economic_news':
         return economic_news_tool(user_id, GTOP_OWNER_USER_ID, args)
     if name in ('get_midpoint_preference', 'save_midpoint_preference'):
@@ -7153,7 +7158,8 @@ class GBOPRealtimeSession:
         member_state = (market_clock() + "\n" + profile_context(profile)
                         + "\n" + preference_context(db, GTOP_GUILD_ID, self.member.id))
         self._market_base_instructions = (build_voice_instructions(CANONICAL_KNOWLEDGE, MARKET_PROMPT, member_state)
-                                          + "\n\n" + MIDPOINT_PROMPT)
+                                          + "\n\n" + MIDPOINT_PROMPT
+                                          + "\n\nFor GTOP Glasses indicator support use get_glasses_help. Give one relevant step at a time.")
         if any(t.get('name') == 'get_economic_news' for t in getattr(self, 'conversation_tools', ())):
             self._market_base_instructions += "\n\n" + NEWS_PROMPT
         context = getattr(self, 'market_context', None)
